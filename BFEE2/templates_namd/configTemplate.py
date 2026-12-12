@@ -2,6 +2,13 @@
 
 import numpy as np
 
+
+def _rmsdBoundary(value, precision):
+    # Keep the usual formatting unless it would move a window boundary.
+    text = f'{value:.{precision}f}'
+    return text if abs(float(text) - value) < 1e-12 else f'{value:.12g}'
+
+
 class configTemplate:
     ''' generate NAMD/Gromacs/Colvars config files
         In the Colvars config file, ndx and xyz files are used to indicate the group of atoms
@@ -506,8 +513,8 @@ colvar {{                                    \n\
         if setBoundary:
             string += f'\
     width {0.05 * scaleFactor:.{precision}f}                               \n\
-    lowerboundary {lowerBoundary * scaleFactor:.{precision}f}            \n\
-    upperboundary {upperBoundary * scaleFactor:.{precision}f}            \n'
+    lowerboundary {_rmsdBoundary(lowerBoundary * scaleFactor, precision)}            \n\
+    upperboundary {_rmsdBoundary(upperBoundary * scaleFactor, precision)}            \n'
     
         if setBoundary and reflectingBoundary:
             string += f'\
@@ -971,13 +978,18 @@ indexFile                 {indexFile}      \n'
         wallConstant = 0.8368 if unit == 'gromacs' else 0.2
         # Match the precision of the corresponding CV boundaries.
         precision = 2 if distanceCV else 1
-        if cv == 'RMSD' and unit == 'gromacs':
-            precision = 3
+        if cv == 'RMSD':
+            precision = 3 if unit == 'gromacs' else 2
+            lower = _rmsdBoundary(lowerWall * scaleFactor, precision)
+            upper = _rmsdBoundary(upperWall * scaleFactor, precision)
+        else:
+            lower = f'{lowerWall * scaleFactor:.{precision}f}'
+            upper = f'{upperWall * scaleFactor:.{precision}f}'
         string = f'\
 harmonicWalls {{                           \n\
     colvars           {cv}                 \n\
-    lowerWalls        {lowerWall * scaleFactor:.{precision}f}      \n\
-    upperWalls        {upperWall * scaleFactor:.{precision}f}      \n\
+    lowerWalls        {lower}      \n\
+    upperWalls        {upper}      \n\
     lowerWallConstant {wallConstant}                  \n\
     upperWallConstant {wallConstant}                  \n\
 }}                                         \n'

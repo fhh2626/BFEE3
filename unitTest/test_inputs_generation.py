@@ -4,6 +4,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import numpy as np
@@ -33,9 +34,14 @@ class InputGenerationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'membrane'):
             gen.generateNAMDAlchemicalFiles(str(self.root), 'a.parm7', 'a.pdb', 'amber', [],
                                             300, 'all', 'all', membraneProtein=True)
-        with self.assertRaisesRegex(ValueError, 'membrane selection'):
-            gen.generateNAMDGeometricFiles(str(self.root), 'a.parm7', 'a.pdb', 'amber', [],
-                                          300, 'all', 'all', membraneProtein=True, considerRMSDCV=True)
+        for engine in ('namd', 'gromacs'):
+            for rmsd in (True, False):
+                with self.subTest(engine=engine, rmsd=rmsd), self.assertRaisesRegex(ValueError, 'temporarily disabled'):
+                    gen.generateNAMDGeometricFiles(
+                        str(self.root), 'a.parm7', 'a.pdb', 'amber', [], 300, 'all', 'all',
+                        membraneProtein=True, considerRMSDCV=rmsd, MDEngine=engine,
+                        selectionMembrane='resname LIP', userProvidedPullingTop='large.parm7',
+                        userProvidedPullingCoor='large.pdb')
         self.assertFalse((self.root / 'BFEE').exists())
         _validateInputs('amber', [], [1, 1, 1, 0], [True, True, True, False])
 
@@ -64,6 +70,8 @@ class InputGenerationTests(unittest.TestCase):
         system.save(pdb)
         return top, pdb
 
+    # Exercise the dormant implementation without enabling it for normal callers.
+    @patch('BFEE2.inputGenerator._AMBER_MEMBRANE_GEOMETRY_ENABLED', True)
     def test_amber_membrane_step8(self):
         top, pdb = self.amber_membrane_files()
         for engine in ('namd', 'gromacs'):
@@ -117,6 +125,7 @@ class InputGenerationTests(unittest.TestCase):
                                                reference - reference[0], atol=0.011)
                     self.assertTrue((out / 'ligandOnly_gmx.top').is_file())
 
+    @patch('BFEE2.inputGenerator._AMBER_MEMBRANE_GEOMETRY_ENABLED', True)
     def test_amber_membrane_coordinate_selection(self):
         top, pdb = self.amber_membrane_files()
         self.generator.generateNAMDGeometricFiles(
@@ -130,6 +139,7 @@ class InputGenerationTests(unittest.TestCase):
         self.assertEqual(bound.split(), ['8', '10'])
         self.assertEqual(unbound.split(), ['4', '6'])
 
+    @patch('BFEE2.inputGenerator._AMBER_MEMBRANE_GEOMETRY_ENABLED', True)
     def test_amber_membrane_large_box_indices(self):
         import parmed as pmd
         top, pdb = self.amber_membrane_files()
@@ -139,12 +149,12 @@ class InputGenerationTests(unittest.TestCase):
         lt, lp = (str(self.root / name) for name in ('large.parm7', 'large.pdb'))
         large.save(lt, format='amber')
         large.save(lp)
-        with self.assertRaisesRegex(ValueError, 'Large box selection differs'):
-            self.generator.generateNAMDGeometricFiles(
-                str(self.root), top, pdb, 'amber', [], 300, 'resid 1', 'resid 4',
-                userProvidedPullingTop=lt, userProvidedPullingCoor=lp,
-                membraneProtein=True, selectionMembrane='resname LIP')
-        self.assertFalse((self.root / 'BFEE').exists())
+        # A positional selection may identify different residues in each topology.
+        self.generator.generateNAMDGeometricFiles(
+            str(self.root), top, pdb, 'amber', [], 300, 'resid 1', 'resid 4',
+            userProvidedPullingTop=lt, userProvidedPullingCoor=lp,
+            membraneProtein=True, selectionMembrane='resname LIP')
+        self.assertTrue((self.root / 'BFEE' / '007_r' / 'complex_largeBox.ndx').exists())
         for engine in ('namd', 'gromacs'):
             folder = self.root / engine
             folder.mkdir()
@@ -159,6 +169,7 @@ class InputGenerationTests(unittest.TestCase):
             if engine == 'namd':
                 self.assertIn('cellBasisVector3    0.0 0.0 65.0', (stage / '007.1_eq.conf').read_text())
 
+    @patch('BFEE2.inputGenerator._AMBER_MEMBRANE_GEOMETRY_ENABLED', True)
     def test_amber_membrane_restart_periodic_selection(self):
         import parmed as pmd
         top, pdb = self.amber_membrane_files()
@@ -175,6 +186,7 @@ class InputGenerationTests(unittest.TestCase):
         out = self.root / 'BFEE' / '008_RMSDUnbound'
         self.assertIn('strip :1-2,5 ', (out / '008.0.1_removeProtein.cpptraj').read_text())
 
+    @patch('BFEE2.inputGenerator._AMBER_MEMBRANE_GEOMETRY_ENABLED', True)
     def test_amber_membrane_gromacs_windows(self):
         top, pdb = self.amber_membrane_files()
         self.generator.generateNAMDGeometricFiles(
@@ -197,6 +209,7 @@ class InputGenerationTests(unittest.TestCase):
         amberToGromacs(top, pdb, [35, 40, 45], prefix)
         np.testing.assert_allclose(fileParser(prefix + '.gro').uObject.dimensions, [35, 40, 45, 90, 90, 90])
 
+    @patch('BFEE2.inputGenerator._AMBER_MEMBRANE_GEOMETRY_ENABLED', True)
     def test_amber_membrane_no_rmsd(self):
         import parmed as pmd
         top, pdb = self.amber_membrane_files()
@@ -229,7 +242,7 @@ class InputGenerationTests(unittest.TestCase):
                     self.assertIn('colvars-configfile = colvars_1.dat', mdp.read_text())
                     self.assertTrue((mdp.parent / 'colvars_1.dat').is_file())
 
-    def test_rmsd_windows_use_whole_bins(self):
+    def test_rmsd_windows_are_equal_width(self):
         top, pdb = self.amber_membrane_files()
         for engine in ('namd', 'gromacs'):
             folder = self.root / engine
@@ -237,8 +250,7 @@ class InputGenerationTests(unittest.TestCase):
             self.generator.generateNAMDGeometricFiles(
                 str(folder), top, pdb, 'amber', [], 300, 'resname ALA', 'resname LIG',
                 userProvidedPullingTop=top, userProvidedPullingCoor=pdb, MDEngine=engine,
-                membraneProtein=True, selectionMembrane='resname LIP', reflectionBoundary=False,
-                stratification=[8, 1, 1, 1, 1, 1, 1, 8])
+                reflectionBoundary=False, stratification=[8, 1, 1, 1, 1, 1, 1, 8])
             for stage in ('001_RMSDBound', '008_RMSDUnbound'):
                 edge = 0.0
                 for i in range(1, 9):
@@ -251,16 +263,40 @@ class InputGenerationTests(unittest.TestCase):
                     self.assertEqual(float(values['upperWalls']), end)
                     for key in ('upperWallConstant', 'lowerWallConstant'):
                         self.assertAlmostEqual(float(values[key]), 0.2 if engine == 'namd' else 0.2 * 4.184)
-                    bins = (end - edge) / float(values['width'])
-                    self.assertAlmostEqual(bins, round(bins))
-                    self.assertIn(round(bins), (7, 8))
+                    self.assertAlmostEqual(end - edge, 0.375 if engine == 'namd' else 0.0375)
+                    self.assertEqual(float(values['width']), 0.05 if engine == 'namd' else 0.005)
                     edge = end
                 self.assertEqual(edge, 3.0 if engine == 'namd' else 0.3)
-        with self.assertRaisesRegex(ValueError, '60 available bins'):
-            self.generator.generateNAMDGeometricFiles(
-                str(self.root), top, pdb, 'amber', [], 300, 'resname ALA', 'resname LIG',
-                stratification=[1]*7 + [61])
 
+    def test_rmsd_window_count_not_capped_by_bins(self):
+        top, pdb = self.amber_membrane_files()
+        for engine, suffix, span in [('namd', 'in', 3.0), ('gromacs', 'dat', 0.3)]:
+            for reflect in (False, True):
+                folder = self.root / f'{engine}_{reflect}'
+                folder.mkdir()
+                self.generator.generateNAMDGeometricFiles(
+                    str(folder), top, pdb, 'amber', [], 300, 'resname ALA', 'resname LIG',
+                    userProvidedPullingTop=top, userProvidedPullingCoor=pdb, MDEngine=engine,
+                    reflectionBoundary=reflect, stratification=[61, 1, 1, 1, 1, 1, 1, 62])
+                for stage, count in [('001_RMSDBound', 61), ('008_RMSDUnbound', 62)]:
+                    stageDir = folder / 'BFEE' / stage
+                    self.assertEqual(len(list(stageDir.glob(f'colvars_*.{suffix}'))), count)
+                    for i in range(1, count + 1):
+                        text = (stageDir / f'colvars_{i}.{suffix}').read_text()
+                        values = dict(row.split() for row in text.splitlines() if len(row.split()) == 2)
+                        self.assertAlmostEqual(float(values['lowerboundary']), span * (i - 1) / count)
+                        self.assertAlmostEqual(float(values['upperboundary']), span * i / count)
+                        if reflect:
+                            self.assertEqual(values['reflectingLowerboundary'], 'on')
+                            self.assertEqual(values['reflectingUpperboundary'], 'on')
+                            self.assertNotIn('harmonicWalls', text)
+                        else:
+                            self.assertNotIn('reflectingLowerboundary', values)
+                            self.assertNotIn('reflectingUpperboundary', values)
+                            self.assertEqual(values['lowerWalls'], values['lowerboundary'])
+                            self.assertEqual(values['upperWalls'], values['upperboundary'])
+
+    @patch('BFEE2.inputGenerator._AMBER_MEMBRANE_GEOMETRY_ENABLED', True)
     def test_amber_membrane_large_box_required(self):
         top, pdb = self.amber_membrane_files()
         for engine in ('namd', 'gromacs'):
@@ -280,10 +316,14 @@ class InputGenerationTests(unittest.TestCase):
         lt, lp = (str(self.root / name) for name in ('large.parm7', 'large.pdb'))
         large.save(lt, format='amber')
         large.save(lp)
-        with self.assertRaisesRegex(ValueError, 'Large box selection differs'):
-            fileParser(lt, lp).fixedSelection('resid 2', match=fileParser(top, pdb))
+        original = fileParser(top, pdb)
+        current = fileParser(lt, lp)
+        self.assertEqual(current.fixedSelection('resid 2'), 'index 2:3')
+        self.assertEqual(current.fixedSelection('resid 2', original), 'index 2:3')
+        self.assertEqual(current.fixedSelection('resid 2', match=original), 'index 2:3')
 
-    def test_membrane_gamma_mismatch_only_when_rotating(self):
+    @patch('BFEE2.inputGenerator._AMBER_MEMBRANE_GEOMETRY_ENABLED', True)
+    def test_membrane_gamma_mismatch_does_not_block_rotation(self):
         import parmed as pmd
         top, pdb = self.amber_membrane_files()
         system = pmd.load_file(top, xyz=pdb)
@@ -299,15 +339,17 @@ class InputGenerationTests(unittest.TestCase):
         along_y = str(self.root / 'along_y.pdb')
         system.save(along_y)
         for engine in ('namd', 'gromacs'):
-            with self.assertRaisesRegex(ValueError, 'matching gamma'):
-                self.generator.generateNAMDGeometricFiles(
-                    str(self.root), top, along_y, 'amber', [], 300, 'resname ALA', 'resname LIG',
-                    MDEngine=engine, **kwargs)
-            self.assertFalse((self.root / 'BFEE').exists())
+            folder = self.root / engine
+            folder.mkdir()
+            self.generator.generateNAMDGeometricFiles(
+                str(folder), top, along_y, 'amber', [], 300, 'resname ALA', 'resname LIG',
+                MDEngine=engine, **kwargs)
+            self.assertTrue((folder / 'BFEE' / '008_RMSDUnbound' / 'ligandOnly.xyz').exists())
         self.generator.generateNAMDGeometricFiles(
             str(self.root), top, pdb, 'amber', [], 300, 'resname ALA', 'resname LIG', **kwargs)
         self.assertTrue((self.root / 'BFEE' / '008_RMSDUnbound' / 'ligandOnly.xyz').exists())
 
+    @patch('BFEE2.inputGenerator._AMBER_MEMBRANE_GEOMETRY_ENABLED', True)
     def test_amber_membrane_common_rotation(self):
         import parmed as pmd
         top, pdb = self.amber_membrane_files()
@@ -327,9 +369,10 @@ class InputGenerationTests(unittest.TestCase):
                   for name in ('complex.pdb', '007_r/complex_largeBox.pdb')]
         np.testing.assert_allclose(angles[0], angles[1], atol=4)
 
+    @patch('BFEE2.inputGenerator._AMBER_MEMBRANE_GEOMETRY_ENABLED', True)
     def test_amber_membrane_invalid_selection(self):
         top, pdb = self.amber_membrane_files()
-        for selection, message in [('resname ABC', 'Empty membrane'), ('resname LIG', 'ligand residue')]:
+        for selection, message in [('', 'membrane selection'), ('resname ABC', 'Empty membrane'), ('resname LIG', 'ligand residue')]:
             with self.assertRaisesRegex(ValueError, message):
                 self.generator.generateNAMDGeometricFiles(
                     str(self.root), top, pdb, 'amber', [], 300, 'resid 1', 'resid 4',

@@ -32,6 +32,26 @@ class FileTests(unittest.TestCase):
         self.assertEqual(last, 0.0)
         self.assertIs(readFrame(stream), False)
 
+    def test_window_merge_grid_alignment(self):
+        import numpy as np
+        from BFEE2.commonTools.ploter import mergePMF, mergeHistPMF
+        a = np.array([[0.325, 0.0], [0.375, 1.0], [0.425, 2.0]])
+        b = np.array([[0.400, 0.0], [0.450, 1.0], [0.500, 2.0]])
+        # Legacy callers retain the original fallback. The GUI requires all windows.
+        np.testing.assert_array_equal(mergePMF([a.copy(), b.copy()]), a)
+        with self.assertRaisesRegex(ValueError, 'alignment'):
+            mergePMF([a.copy(), b.copy()], requireAll=True)
+        with self.assertRaisesRegex(ValueError, 'alignment'):
+            mergeHistPMF([[a.copy()], [b.copy()]], requireAll=True)
+        with self.assertRaisesRegex(ValueError, 'grids'):
+            mergePMF([a.copy(), np.array([[0.375, 0.0], [0.475, 1.0]])], requireAll=True)
+        with self.assertRaisesRegex(ValueError, 'empty'):
+            mergeHistPMF([[a.copy()], []], requireAll=True)
+        aligned = np.array([[0.375, 0.0], [0.425, 1.0], [0.475, 2.0]])
+        expected = np.vstack([a, [0.475, 3.0]])
+        np.testing.assert_allclose(mergePMF([aligned.copy(), a.copy()], requireAll=True), expected)
+        np.testing.assert_allclose(mergeHistPMF([[a.copy()], [aligned.copy()]], requireAll=True)[0], expected)
+
     def test_pairing(self):
         from BFEE2.commonTools.ploter import pairGaWTMFiles, pairGaWTMHistFiles
         for pair, suffix in [(pairGaWTMFiles, ''), (pairGaWTMHistFiles, '.hist')]:

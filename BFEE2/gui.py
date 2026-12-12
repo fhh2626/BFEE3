@@ -3042,6 +3042,17 @@ Standard Binding Free Energy:\n\
         """
 
         def f():
+            if self.preTreatmentMainTabs.currentIndex() == 0:
+                geometric = self.selectStrategyCombobox.currentText() == "Geometrical"
+                settings = self.geometricAdvancedSettings if geometric else self.alchemicalAdvancedSettings
+                try:
+                    inputGenerator.checkMembraneSupport(
+                        self.forceFieldCombobox.currentText().lower(), settings.memProCheckbox.isChecked(),
+                        'geometric' if geometric else 'alchemical')
+                except ValueError as exc:
+                    QMessageBox.warning(self, "Unsupported system", str(exc))
+                    return
+
             path = QFileDialog.getExistingDirectory(None, "Select a directory")
             # cancel
             if path == "":
@@ -3502,7 +3513,11 @@ Unknown error!",
             for pmfFile in other_files:
                 pmfs.append(ploter.readPMF(pmfFile))
 
-        return ploter.mergePMF(pmfs)
+        try:
+            return ploter.mergePMF(pmfs, requireAll=True)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Error", str(exc))
+            return None
 
     def _getMergedHistPMF(self):
         """Read History PMF files from mergePmfBox and return the merged History PMF.
@@ -3589,7 +3604,11 @@ Unknown error!",
             for pmfFile in other_files:
                 all_hist_pmfs.append(ploter.readHistPMF(pmfFile))
 
-        return ploter.mergeHistPMF(all_hist_pmfs)
+        try:
+            return ploter.mergeHistPMF(all_hist_pmfs, requireAll=True)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Error", str(exc))
+            return None
 
     def _savePMFs(self):
         """Save merged PMFs to a file.

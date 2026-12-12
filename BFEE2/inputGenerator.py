@@ -21,6 +21,17 @@ except ImportError:
 from BFEE2 import templates_namd, templates_readme
 
 
+_AMBER_MEMBRANE_GEOMETRY_ENABLED = False
+
+
+def checkMembraneSupport(forceFieldType, membraneProtein, route):
+    if forceFieldType == 'amber' and membraneProtein:
+        if route == 'alchemical':
+            raise ValueError('Amber alchemical generation does not support membrane proteins')
+        if not _AMBER_MEMBRANE_GEOMETRY_ENABLED:
+            raise ValueError('Input generation for Amber membrane systems is temporarily disabled.')
+
+
 # an runtime error
 # directory already exists
 class DirectoryExistError(RuntimeError):
@@ -51,8 +62,7 @@ def _validateInputs(forceFieldType, forceFieldFiles, stratification, enabled):
 
 
 def _rmsdWindow(index, count):
-    # Distribute the 60 bins (3 A / 0.05 A) without splitting bins at joins.
-    return tuple(round(i * 60 / count) * 0.05 for i in (index, index + 1))
+    return index / count * 3.0, (index + 1) / count * 3.0
 
 
 def _writeLigandXYZ(parser, directory, membraneProtein, forceFieldType, vmdPath, neutralizeLigOnly):
@@ -131,8 +141,7 @@ class inputGenerator():
             useLambdaABF (bool, optional): whether use WTM-lambdaABF instead of FEP. Default to False.
         """
 
-        if forceFieldType == 'amber' and membraneProtein:
-            raise ValueError('Amber alchemical generation does not support membrane proteins')
+        checkMembraneSupport(forceFieldType, membraneProtein, 'alchemical')
         _validateInputs(forceFieldType, forceFieldFiles, stratification,
                         (True, not useLDDM, True, considerRMSDCV))
 
@@ -216,9 +225,7 @@ class inputGenerator():
             membraneProtein (bool, optional): whether simulation a membrane protein. Defaults to False.
             selectionMembrane (str): MDAnalysis membrane selection for Amber membrane step 8.
                 cpptraj removes whole residues matching this or the protein selection.
-                Amber membrane systems require both large-box files for step 7. Keep
-                the order of solute copies with identical names in both topologies.
-                For in-plane rotation both boxes must have the same gamma angle.
+                Input generation for Amber membrane systems is temporarily disabled.
             neutralizeLigOnly (str or None, optional): 'NaCl', 'KCl', 'CaCl2' or None.
                                                        neutralize the lig-only system using the salt.
                                                        Defaluts to NaCl.
@@ -235,10 +242,9 @@ class inputGenerator():
             timestep (float, optional): timestep of the simulation. Default to 2.0
         """ 
 
+        checkMembraneSupport(forceFieldType, membraneProtein, 'geometric')
         _validateInputs(forceFieldType, forceFieldFiles, stratification,
                         (considerRMSDCV,) + (True,) * 6 + (considerRMSDCV,))
-        if considerRMSDCV and max(stratification[0], stratification[7]) > 60:
-            raise ValueError('RMSD windows cannot exceed the 60 available bins')
         amberMembrane = forceFieldType == 'amber' and membraneProtein
         if amberMembrane and considerRMSDCV and not selectionMembrane.strip():
             raise ValueError('Specify a membrane selection for Amber step 8 in Advanced settings')
@@ -260,7 +266,7 @@ class inputGenerator():
             if os.path.exists(f'{path}/BFEE'):
                 raise DirectoryExistError('Directory exists')
             parser = fileParser.fileParser(topFile, coorFile)
-            cell = parser.originalBox(coorFile)  # Spatial selections require the restart cell.
+            parser.originalBox(coorFile)  # Spatial selections require the restart cell.
             if considerRMSDCV:
                 stripMask, retained, ligandIndex = parser.amberMembraneSelection(
                     selectionPro, selectionLig, selectionMembrane)
@@ -269,19 +275,11 @@ class inputGenerator():
             if not userProvidedPullingTop or not userProvidedPullingCoor:
                 raise ValueError('Amber membrane systems require both large box files for step 7')
             large = fileParser.fileParser(userProvidedPullingTop, userProvidedPullingCoor)
-            largeCell = large.originalBox(userProvidedPullingCoor)
-            largeSelections = tuple(large.fixedSelection(s, match=parser) for s in selections)
+            large.originalBox(userProvidedPullingCoor)
+            largeSelections = tuple(large.fixedSelection(s) for s in selections)
             largeProtein = largeSelections[0]
             largeBox = (large, largeSelections)
             selectionPro, selectionLig, selectionRef = map(parser.fixedSelection, selections)
-            # Rotating b onto X rotates coordinates by -gamma. Step 7 and the
-            # center-update script must stay in the complex's angular frame.
-            gamma = cell[5] if cell is not None else 90.0
-            largeGamma = largeCell[5] if largeCell is not None else 90.0
-            if not np.isclose(gamma, largeGamma, atol=0.01, rtol=0):
-                theta = parser.measurePolarAngles(selectionRef, selectionLig)[0]
-                if theta < 30 or theta > 150:
-                    raise ValueError('Membrane rotation requires matching gamma angles in the complex and large box')
 
         self._makeDirectories(path, 'geometric', considerRMSDCV=considerRMSDCV)
         boxes = self._copyFiles(

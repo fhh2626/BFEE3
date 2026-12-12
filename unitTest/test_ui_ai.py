@@ -26,6 +26,51 @@ class QtTests(unittest.TestCase):
         cls.gui = gui
         cls.app = gui.QApplication.instance() or gui.QApplication([])
 
+    def test_unaligned_pmf_windows_not_saved_or_plotted(self):
+        from unittest.mock import Mock, patch
+        import numpy as np
+        parent = Mock()
+        parent.mergePmfBox.count.return_value = 2
+        parent.mergePmfBox.item.side_effect = lambda i: SimpleNamespace(text=lambda: f'{i}.pmf')
+        parent._getMergedPMF = lambda: self.gui.mainUI._getMergedPMF(parent)
+        parent._getMergedHistPMF = lambda: self.gui.mainUI._getMergedHistPMF(parent)
+        windows = [np.array([[0.325, 0.0], [0.375, 1.0], [0.425, 2.0]]),
+                   np.array([[0.400, 0.0], [0.450, 1.0], [0.500, 2.0]])]
+        with patch.object(self.gui.QMessageBox, 'warning') as warning, \
+                patch.object(self.gui.QFileDialog, 'getSaveFileName') as save, \
+                patch.object(self.gui.ploter, 'readPMF', side_effect=windows * 2), \
+                patch.object(self.gui.ploter, 'readHistPMF', side_effect=[[w] for w in windows]), \
+                patch.object(self.gui.ploter, 'plotPMF') as plot:
+            parent.mergePmfHistoryRadio.isChecked.return_value = False
+            self.gui.mainUI._savePMFs(parent)()
+            self.gui.mainUI._plotPMFs(parent)()
+            parent.mergePmfHistoryRadio.isChecked.return_value = True
+            self.gui.mainUI._savePMFs(parent)()
+            self.assertEqual(warning.call_count, 3)
+            save.assert_not_called()
+            plot.assert_not_called()
+
+    def test_amber_membrane_rejected_before_output_dialog(self):
+        from unittest.mock import Mock, patch
+        parent = Mock()
+        parent.preTreatmentMainTabs.currentIndex.return_value = 0
+        parent.forceFieldCombobox.currentText.return_value = 'Amber'
+        generate = self.gui.mainUI._generateInputFiles(parent)
+        for route in ('Geometrical', 'Alchemical'):
+            parent.selectStrategyCombobox.currentText.return_value = route
+            parent.geometricAdvancedSettings.memProCheckbox.isChecked.return_value = route == 'Geometrical'
+            parent.alchemicalAdvancedSettings.memProCheckbox.isChecked.return_value = route == 'Alchemical'
+            with patch.object(self.gui.QMessageBox, 'warning') as warning, \
+                    patch.object(self.gui.QFileDialog, 'getExistingDirectory', return_value='') as choose:
+                generate()
+                warning.assert_called_once()
+                self.assertIn('membrane', warning.call_args[0][2])
+                choose.assert_not_called()
+                parent.forceFieldCombobox.currentText.return_value = 'CHARMM'
+                generate()
+                choose.assert_called_once()
+                parent.forceFieldCombobox.currentText.return_value = 'Amber'
+
     def test_amber_membrane_controls(self):
         geo = self.gui.geometricAdvancedSettings()
         parent = SimpleNamespace(geometricAdvancedSettings=geo, forceFieldCombobox=self.gui.QComboBox(),

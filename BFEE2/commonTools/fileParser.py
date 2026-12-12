@@ -146,28 +146,14 @@ class fileParser:
         return ','.join([str(num+1) for num in atoms.residues.ix])
 
     def fixedSelection(self, selection, match=None):
-        """Keep a selection tied to this topology across coordinate changes."""
+        """Keep a selection tied to this topology across coordinate changes.
+
+        The legacy match argument is accepted but no longer compares topologies.
+        """
         atoms = self.uObject.select_atoms(selection)
         indices = atoms.indices
         if not len(indices):
             raise ValueError(f'Empty selection: {selection}')
-        if match is not None:
-            original = match.uObject.select_atoms(selection)
-            # The two boxes may differ in solvent count. Compare each selected
-            # residue's ordinal among residues of its own type, not its raw resid.
-            def copyNumbers(group):
-                names = group.universe.residues.resnames
-                residues = group.residues
-                for name in np.unique(residues.resnames):
-                    chosen = residues.ix[residues.resnames == name]
-                    copies = np.flatnonzero(names == name)
-                    yield len(copies), np.searchsorted(copies, chosen).tolist()
-
-            if (not np.array_equal(original.resnames, atoms.resnames)
-                    or not np.array_equal(original.names, atoms.names)
-                    or list(copyNumbers(original)) != list(copyNumbers(atoms))):
-                raise ValueError(f'Large box selection differs from the complex: {selection}. '
-                                 'Use a selection that identifies the same atoms in both systems.')
         runs = np.split(indices, np.flatnonzero(np.diff(indices) > 1) + 1)
         return 'index ' + ' '.join(f'{r[0]}:{r[-1]}' for r in runs)
 

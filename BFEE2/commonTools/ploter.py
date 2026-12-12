@@ -202,17 +202,20 @@ def readPMF(pmfFile):
 
     return np.loadtxt(pmfFile)
 
-def mergePMF(pmfFiles):
+def mergePMF(pmfFiles, *, requireAll=False):
     """merge several PMF files
 
     Args:
         pmfFiles (list of np.arrays): list of 1D pmfs
+        requireAll (bool): reject incompatible windows instead of returning a partial PMF.
 
     Returns:
         np.array (N*2): merged PMF if the PMFs overlap, pmfFiles[0] otherwise
     """    
     
     numPmfs = len(pmfFiles)
+    if requireAll and (not numPmfs or any(p.ndim != 2 or not len(p) or p.shape[1] < 2 for p in pmfFiles)):
+        raise ValueError('Cannot merge empty or invalid PMF windows.')
     assert(numPmfs > 0)
     
     # sort pmfs
@@ -226,12 +229,17 @@ def mergePMF(pmfFiles):
             for j in range(len(finalPMF)):
                 if finalPMF[j][0] == pmfFiles[pmfSort[i]][0][0]:
                     # overlapped region
+                    if requireAll and not np.array_equal(finalPMF[j:, 0], pmfFiles[pmfSort[i]][:len(finalPMF)-j, 0]):
+                        raise ValueError('Cannot merge PMF windows: overlapping grids do not match.')
                     avgDifference = np.average(finalPMF[j:,1:] - pmfFiles[pmfSort[i]][0:len(finalPMF)-j,1:])
                     pmfFiles[pmfSort[i]][:,1:] += avgDifference
                     finalPMF[j:,1:] = (finalPMF[j:,1:] + pmfFiles[pmfSort[i]][0:len(finalPMF)-j,1:]) / 2
                     # other region
                     finalPMF = np.append(finalPMF, pmfFiles[pmfSort[i]][len(finalPMF)-j:], axis=0)
                     break
+            else:
+                if requireAll:
+                    raise ValueError('Cannot merge all PMF windows: check window overlap and grid alignment.')
 
     finalPMF[:,1] -= finalPMF[:,1].min()
 
@@ -509,7 +517,7 @@ def interpolateHistPMFFrames(all_hist_pmfs, target_num_frames):
     
     return interpolated
 
-def mergeHistPMF(all_hist_pmfs):
+def mergeHistPMF(all_hist_pmfs, *, requireAll=False):
     """Merge multiple history PMF files frame-by-frame.
     
     Each input is a list of frames (from different PMF windows).
@@ -519,10 +527,13 @@ def mergeHistPMF(all_hist_pmfs):
     Args:
         all_hist_pmfs (list[list[np.array]]): list of history PMFs, 
             each is a list of frames from one window
+        requireAll (bool): require every window to participate in every merged frame.
     
     Returns:
         list[np.array]: merged history PMF (list of merged frames)
     """
+    if requireAll and (not all_hist_pmfs or any(not len(frames) for frames in all_hist_pmfs)):
+        raise ValueError('Cannot merge empty history PMF windows.')
     if not all_hist_pmfs:
         return []
     
@@ -542,7 +553,7 @@ def mergeHistPMF(all_hist_pmfs):
         frames_to_merge = [hist_pmf[frame_idx] for hist_pmf in interpolated if hist_pmf]
         
         if frames_to_merge:
-            merged = mergePMF(frames_to_merge)
+            merged = mergePMF(frames_to_merge, requireAll=requireAll)
             merged_frames.append(merged)
     
     return merged_frames
