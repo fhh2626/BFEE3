@@ -57,8 +57,6 @@ python -m pip uninstall bfee3
 python -m pip install --upgrade bfee3
 ```
 
-**IMPORTANT: Please force numpy<2.3 when installing BFEE, because a recent update of numpy has broken ParmEd (https://github.com/ParmEd/ParmEd/issues/1406).**
-
 ## Usage
 From version 3.2.3, run either `BFEE2Gui.py` or `BFEE3Gui.py` in a terminal or PowerShell. Both launch the same GUI. The Python import name remains `BFEE2`. On Microsoft Windows, you may need to use the absolute path.<br>
 A step-by-step tutorial is provided [here](https://www.nature.com/articles/s41596-021-00676-1).<br>
@@ -75,7 +73,7 @@ Additional references:<br>
 WTM-λABF: [Zhou et al. J. Phys. Chem. Lett. 2025, 16, 4419–4427](https://pubs.acs.org/doi/abs/10.1021/acs.jpclett.5c00525) and [Zhou et al. Acc. Chem. Res. 2026, 59, 90–102](https://pubs.acs.org/doi/abs/10.1021/acs.accounts.5c00666)<br>
 Lucid DDM (LDDM): [Bian et al. Nat. Comput. Sci. 2025, 5, 621–626](https://www.nature.com/articles/s43588-025-00821-w)<br>
 BFEE2: [Fu et al. J. Chem. Inf. Model. 2021, 61, 2116–2123](https://pubs.acs.org/doi/abs/10.1021/acs.jcim.1c00269)<br>
-BFEE2 for protein-protein binding free-energy calculations: [Fu et al. J. Chem. Inf. Model. 2023, 63, 2512–2519](https://pubs.acs.org/doi/full/10.1021/acs.jcim.3c00487)<br>
+For protein-protein binding free-energy calculations: [Fu et al. J. Chem. Inf. Model. 2023, 63, 2512–2519](https://pubs.acs.org/doi/full/10.1021/acs.jcim.3c00487)<br>
 Alchemical and geometric routes: [Gumbart et al. J. Chem. Theory Comput. 2013, 9, 794–802](https://pubs.acs.org/doi/abs/10.1021/ct3008099)<br>
 WTM-eABF: [Fu et al. Acc. Chem. Res. 2019, 52, 3254–3264](https://pubs.acs.org/doi/abs/10.1021/acs.accounts.9b00473) and [Fu et al. J. Phys. Chem. Lett. 2018, 9, 4738–4745](https://pubs.acs.org/doi/abs/10.1021/acs.jpclett.8b01994)<br>
 NAMD3: [Phillips et al. J. Chem. Phys. 2020, 153, 044130](https://pubs.aip.org/aip/jcp/article-abstract/153/4/044130/1064953/Scalable-molecular-dynamics-on-CPU-and-GPU?redirectedFrom=fulltext)<br>

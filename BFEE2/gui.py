@@ -1607,7 +1607,7 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
                 <b>WTM-λABF:</b> Zhou et al. J. Phys. Chem. Lett. 2025, 16, 4419-4427 and Zhou et al. Acc. Chem. Res. 2026, 59, 90-102<br>
                 <b>Lucid DDM (LDDM):</b> Bian et al. Nat. Comput. Sci. 2025, 5, 621-626<br>
                 <b>BFEE2:</b> Fu et al. J. Chem. Inf. Model. 2021, 61, 2116-2123<br>
-                <b>BFEE2 for protein-protein binding:</b> Fu et al. J. Chem. Inf. Model. 2023, 63, 2512-2519<br>
+                <b>For protein-protein binding free-energy calculations:</b> Fu et al. J. Chem. Inf. Model. 2023, 63, 2512–2519<br>
                 <b>Alchemical and geometrical routes:</b> Gumbart et al. J. Chem. Theory Comput. 2013, 9, 794-802<br>
                 <b>WTM-eABF:</b> Fu et al. Acc. Chem. Res. 2019, 52, 3254-3264 and Fu et al. J. Phys. Chem. Lett. 2018, 9, 4738-4745<br>
                 <b>NAMD3:</b> Phillips et al. J. Chem. Phys. 2020, 153, 044130<br>
