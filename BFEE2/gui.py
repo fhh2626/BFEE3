@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QSpacerItem,
     QSplitter,
     QTabWidget,
+    QTextBrowser,
     QToolBar,
     QVBoxLayout,
     QWidget,
@@ -1579,9 +1580,12 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
         """
 
         def f():
-            QMessageBox.about(
-                self,
-                "About",
+            dialog = QDialog(self)
+            dialog.setWindowTitle("About")
+            layout = QVBoxLayout(dialog)
+            browser = QTextBrowser(dialog)
+            browser.setOpenExternalLinks(True)
+            browser.setHtml(
                 f"<center><b>{__PROGRAM_NAME__}</b></center><br>"
                 + r"""
                 Binding free energy estimator (BFEE) is a python-based software
@@ -1597,21 +1601,33 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
                 the Free Software Foundation, either version 3 of the License, or
                 (at your option) any later version.<br>
                 <b>References:</b><br>
-                When possible, please consider mentioning <b>Fu et al. Nat. Protoc. 2022, 17 (4), 1114–1141</b> when BFEE is used in your project.<br>
+                Please cite <b><a href="https://pubs.acs.org/jcisd8/article/66/22/14259/5466854/BFEE3-An-AI-Assisted-Feature-Rich-and-Streamlined">Zhou et al. J. Chem. Inf. Model. 2026, 66, 14259–14266</a></b>.<br>
+                Please also consider citing <b><a href="https://www.nature.com/articles/s41596-021-00676-1#citeas">Fu et al. Nat. Protoc. 2022, 17, 1114–1141</a></b>.<br>
                 <b>Additional references:</b><br>
                 <b>WTM-λABF:</b> Zhou et al. J. Phys. Chem. Lett. 2025, 16, 4419-4427 and Zhou et al. Acc. Chem. Res. 2026, 59, 90-102<br>
-                <b>The "LDDM" route:</b> Bian et al. Nat. Comput. Sci. 2025, 5, 621-626<br>
+                <b>Lucid DDM (LDDM):</b> Bian et al. Nat. Comput. Sci. 2025, 5, 621-626<br>
                 <b>BFEE2:</b> Fu et al. J. Chem. Inf. Model. 2021, 61, 2116-2123<br>
                 <b>BFEE2 for protein-protein binding:</b> Fu et al. J. Chem. Inf. Model. 2023, 63, 2512-2519<br>
                 <b>Alchemical and geometrical routes:</b> Gumbart et al. J. Chem. Theory Comput. 2013, 9, 794-802<br>
                 <b>WTM-eABF:</b> Fu et al. Acc. Chem. Res. 2019, 52, 3254-3264 and Fu et al. J. Phys. Chem. Lett. 2018, 9, 4738-4745<br>
                 <b>NAMD3:</b> Phillips et al. J. Chem. Phys. 2020, 153, 044130<br>
                 <b>Gromacs:</b> Abraham et al. SoftwareX 2015, 1, 19-25<br>
-                <b>Collective variables for restraints:</b> Fu et al. J. Chem. Theory Comput. 2017, 13, 5173-5178<br>
-                <b>Colvars module:</b> Fiorin et al. Mol. Phys. 2013, 111, 3345-3362<br>
+                <b>Restraints:</b> Fu et al. J. Chem. Theory Comput. 2017, 13, 5173-5178<br>
+                <b>Colvars module:</b> Fiorin et al. Mol. Phys. 2013, 111, 3345-3362 and Fiorin et al. J. Phys. Chem. B 2024, 128, 11108-11123<br>
                 <b>"Mother" of all restraint-based binding free-energy calculations:</b> Hermans et al. Isr. J. Chem. 1986, 27, 225-227<br>
-                """,
+                """
             )
+            layout.addWidget(browser)
+            buttons = QDialogButtonBox(QDialogButtonBox.Ok, dialog)
+            buttons.accepted.connect(dialog.accept)
+            layout.addWidget(buttons)
+
+            available = self.screen().availableGeometry()
+            dialog.setMaximumHeight(int(available.height() * 0.8))
+            dialog.resize(min(720, int(available.width() * 0.9)), min(640, dialog.maximumHeight()))
+            dialog.move(available.center() - dialog.rect().center())
+            dialog.exec()
+            dialog.deleteLater()
 
         return f
 

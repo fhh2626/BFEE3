@@ -204,6 +204,55 @@ class WindowTests(unittest.TestCase):
             self.assertIn('Skipped 1', warn.call_args[0][2])
             self.assertEqual([len(frame) for frame in frames], [3])
 
+    def test_about_scrolls_with_fixed_ok_button(self):
+        os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+        from BFEE2 import gui
+
+        app = gui.QApplication.instance() or gui.QApplication([])
+        self.addCleanup(app.setStyleSheet, app.styleSheet())
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch('BFEE2.ui.mainSettings.user_config_dir', return_value=tmp), \
+                patch.object(gui.mainUI, '_showMDEngineVersionWarning'):
+            window = gui.mainUI()
+            self.addCleanup(window.deleteLater)
+            self.addCleanup(window.close)
+            observed = {}
+
+            def inspect_about():
+                dialog = app.activeModalWidget()
+                try:
+                    browser = dialog.findChild(gui.QTextBrowser)
+                    ok = dialog.findChild(gui.QDialogButtonBox).button(gui.QDialogButtonBox.Ok)
+                    observed['height'] = dialog.maximumHeight()
+                    observed['text'] = browser.toPlainText()
+                    observed['html'] = browser.toHtml()
+                    observed['external'] = browser.openExternalLinks()
+                    dialog.resize(dialog.width(), 320)
+                    bar = browser.verticalScrollBar()
+                    before = ok.mapTo(dialog, ok.rect().center())
+                    bar.setValue(bar.maximum())
+                    observed['scroll'] = bar.value()
+                    observed['fixed'] = ok.isVisible() and before == ok.mapTo(dialog, ok.rect().center())
+                    ok.click()
+                    observed['accepted'] = dialog.result() == gui.QDialog.Accepted
+                finally:
+                    if dialog and dialog.isVisible():
+                        dialog.reject()
+
+            gui.QtCore.QTimer.singleShot(0, inspect_about)
+            window.aboutAction.trigger()
+            self.assertLessEqual(observed['height'], window.screen().availableGeometry().height() * 0.8)
+            self.assertGreater(observed['scroll'], 0)
+            self.assertTrue(observed['fixed'] and observed['accepted'])
+            self.assertTrue(observed['external'])
+            self.assertIn('Please cite Zhou et al.', observed['text'])
+            self.assertIn('Please also consider citing Fu et al.', observed['text'])
+            self.assertIn('Restraints: Fu et al.', observed['text'])
+            self.assertIn('Hermans et al.', observed['text'])
+            self.assertIn('https://pubs.acs.org/jcisd8/article/66/22/14259/', observed['html'])
+            self.assertIn('https://www.nature.com/articles/s41596-021-00676-1#citeas', observed['html'])
+            self.assertEqual(observed['html'].count('href="mailto:'), 2)
+
     def test_dialogs_in_main_window(self):
         os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
         from BFEE2 import gui
