@@ -152,10 +152,13 @@ class inputGenerator():
         # after copying files
         # the coordinate file is converted to pdb
         self._copyFiles(
-            path, topFile, topType, coorFile, coorType, forceFieldType, forceFieldFiles,
-            selectionPro, selectionLig, selectionPro, '', '',
-            'alchemical', membraneProtein, neutralizeLigOnly, vmdPath, 
-            considerRMSDCV, useLDDM, temperature, stratification[0])
+            path=path, topFile=topFile, topType=topType, coorFile=coorFile, coorType=coorType,
+            forceFieldType=forceFieldType, forceFieldFiles=forceFieldFiles,
+            selectionPro=selectionPro, selectionLig=selectionLig, selectionRef=selectionPro,
+            userProvidedPullingTop='', userProvidedPullingCoor='', jobType='alchemical',
+            membraneProtein=membraneProtein, neutralizeLigOnly=neutralizeLigOnly, vmdPath=vmdPath,
+            considerRMSDCV=considerRMSDCV, useLDDM=useLDDM, LDDMTemperature=temperature,
+            LDDMWindows=stratification[0])
 
         # get relative force field path
         relativeFFPath = []
@@ -164,12 +167,14 @@ class inputGenerator():
             relativeFFPath.append(f'../{name}')
         
         self._generateAlchemicalNAMDConfig(
-            path, forceFieldType, relativeFFPath, temperature, stratification, doubleWide, minBeforeSample,
-            membraneProtein, OPLSMixingRule=OPLSMixingRule, considerRMSDCV=considerRMSDCV,
+            path=path, forceFieldType=forceFieldType, forceFields=relativeFFPath, temperature=temperature,
+            stratification=stratification, doubleWide=doubleWide, minBeforeSample=minBeforeSample,
+            membraneProtein=membraneProtein, OPLSMixingRule=OPLSMixingRule, considerRMSDCV=considerRMSDCV,
             CUDASOAIntegrator=CUDASOAIntegrator, timestep=timestep, reEq=reEq, useLDDM=useLDDM, useLambdaABF=useLambdaABF
         )
         self._generateAlchemicalColvarsConfig(
-            path, topType, 'pdb', selectionPro, selectionLig, selectionPro, stratification, pinDownPro, useOldCv,
+            path=path, topType=topType, coorType='pdb', selectionPro=selectionPro, selectionLig=selectionLig,
+            selectionRef=selectionPro, stratification=stratification, pinDownPro=pinDownPro, useOldCv=useOldCv,
             considerRMSDCV=considerRMSDCV, reEq=reEq, useLDDM=useLDDM, useLambdaABF=useLambdaABF
         )
 
@@ -283,14 +288,18 @@ class inputGenerator():
 
         self._makeDirectories(path, 'geometric', considerRMSDCV=considerRMSDCV)
         boxes = self._copyFiles(
-            path, topFile, topType, coorFile, coorType, forceFieldType, forceFieldFiles,
-            selectionPro, selectionLig, selectionRef, userProvidedPullingTop, userProvidedPullingCoor,
-            'geometric', membraneProtein, neutralizeLigOnly, vmdPath, considerRMSDCV=considerRMSDCV,
+            path=path, topFile=topFile, topType=topType, coorFile=coorFile, coorType=coorType,
+            forceFieldType=forceFieldType, forceFieldFiles=forceFieldFiles,
+            selectionPro=selectionPro, selectionLig=selectionLig, selectionRef=selectionRef,
+            userProvidedPullingTop=userProvidedPullingTop, userProvidedPullingCoor=userProvidedPullingCoor,
+            jobType='geometric', membraneProtein=membraneProtein, neutralizeLigOnly=neutralizeLigOnly,
+            vmdPath=vmdPath, considerRMSDCV=considerRMSDCV,
             preserveBoxes=MDEngine == 'gromacs', parser=parser, stripMask=stripMask, largeBox=largeBox)
         
         if MDEngine == 'gromacs':
-            self._makeGromacsTopGro(path, forceFieldType, forceFieldFiles, 'geometric', vmdPath,
-                                    considerRMSDCV=considerRMSDCV, boxes=boxes)
+            self._makeGromacsTopGro(
+                path=path, forceFieldType=forceFieldType, forceFieldFiles=forceFieldFiles,
+                jobType='geometric', vmdPath=vmdPath, considerRMSDCV=considerRMSDCV, boxes=boxes)
 
         if amberMembrane and considerRMSDCV:
             # Use cpptraj's actual input after any GROMACS translation. Index the
@@ -310,27 +319,31 @@ class inputGenerator():
         
         if MDEngine == 'namd':
             self._generateGeometricNAMDConfig(
-                path, forceFieldType, relativeFFPath, temperature, stratification, membraneProtein,
+                path=path, forceFieldType=forceFieldType, forceFields=relativeFFPath, temperature=temperature,
+                stratification=stratification, membraneProtein=membraneProtein,
                 OPLSMixingRule=OPLSMixingRule, considerRMSDCV=considerRMSDCV, GaWTM=GaWTM,
                 CUDASOAIntegrator=CUDASOAIntegrator, timestep=timestep
             )
         elif MDEngine == 'gromacs':
             self._generateGeometricGromacsConfig(
-                path, forceFieldType, temperature, membraneProtein, considerRMSDCV=considerRMSDCV,
+                path=path, forceFieldType=forceFieldType, temperature=temperature,
+                membraneProtein=membraneProtein, considerRMSDCV=considerRMSDCV,
                 timestep=timestep
             )
             
         self._generateGeometricColvarsConfig(
-            path, topType, coorType, selectionPro, selectionLig, selectionRef, 
-            stratification, pinDownPro, useOldCv, reflectionBoundary, MDEngine,
+            path=path, topType=topType, coorType=coorType, selectionPro=selectionPro,
+            selectionLig=selectionLig, selectionRef=selectionRef, stratification=stratification,
+            pinDownPro=pinDownPro, useOldCv=useOldCv, reflectingBoundary=reflectionBoundary, unit=MDEngine,
             considerRMSDCV=considerRMSDCV, reweightAMD=False, largeProtein=largeProtein
         )
         # for GaWTM-eABF simulations, two colvars config files are needed. One for pre-equilibration
         # and the other for production
         if GaWTM:
             self._generateGeometricColvarsConfig(
-                path, topType, coorType, selectionPro, selectionLig, selectionRef, 
-                stratification, pinDownPro, useOldCv, reflectionBoundary, MDEngine,
+                path=path, topType=topType, coorType=coorType, selectionPro=selectionPro,
+                selectionLig=selectionLig, selectionRef=selectionRef, stratification=stratification,
+                pinDownPro=pinDownPro, useOldCv=useOldCv, reflectingBoundary=reflectionBoundary, unit=MDEngine,
                 considerRMSDCV=considerRMSDCV, reweightAMD=True, largeProtein=largeProtein
             )
 
