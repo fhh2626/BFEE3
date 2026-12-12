@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bfee3"
+version = "3.2.3"
+description = "Binding Free Energy Estimator 3 (alias for bfee2)"
+readme = "README.md"
+authors = [{ name = "Haohao Fu", email = "fhh2626@nankai.edu.cn" }]
+license = "GPL-3.0-or-later"
+requires-python = ">=3.6"
+dependencies = ["bfee2>=3.2.3"]
+
+[project.urls]
+Homepage = "https://github.com/fhh2626/BFEE2"
+
+[tool.setuptools]
+packages = []

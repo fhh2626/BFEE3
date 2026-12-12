@@ -70,80 +70,59 @@ ${extraCommand}
 exit
 ''')
 
-def charmmToGromacsTemplate(inputPrefix, forceFieldList):
-    return f'''
+# Keep generated conversion scripts standalone (no BFEE installation required).
+_gromacsCenter = '''
 import numpy as np
 import parmed, MDAnalysis
-from MDAnalysis import transformations
-def measurePBC(uObject):
-    atoms = uObject.select_atoms('all')
-    atomPositions = atoms.positions
-    xyz_array = np.transpose(atomPositions)
-    min_x = np.min(xyz_array[0])
-    max_x = np.max(xyz_array[0])
-    min_y = np.min(xyz_array[1])
-    max_y = np.max(xyz_array[1])
-    min_z = np.min(xyz_array[2])
-    max_z = np.max(xyz_array[2])
-    return [
-        np.array([max_x, max_y, max_z]) - np.array([min_x, min_y, min_z]),
-        (np.array([min_x, min_y, min_z]) + np.array([max_x, max_y, max_z])) / 2
-    ]
+from MDAnalysis.lib.mdamath import box_volume, triclinic_vectors
+
+def centerForGromacs(system, filename):
+    atoms = system.atoms
+    box = system.dimensions
+    if (box is None or not np.isfinite(box).all() or box_volume(box) <= 0
+            or np.array_equal(box, [1, 1, 1, 90, 90, 90])):
+        box = np.r_[np.ptp(atoms.positions, axis=0), 90, 90, 90]
+        system.dimensions = box
+    center = (atoms.positions.max(axis=0) + atoms.positions.min(axis=0)) / 2
+    atoms.translate(triclinic_vectors(box).sum(axis=0) / 2 - center)
+    atoms.write(filename, 'pdb', bonds=None)
+    return box
+'''
+
+def charmmToGromacsTemplate(inputPrefix, forceFieldList):
+    return _gromacsCenter + f'''
 def charmmToGromacs(psfFile, pdbFile, prmFiles, PBC, outputPrefix):
     struct = parmed.load_file(psfFile)
     struct.load_parameters(
         parmed.charmm.CharmmParameterSet(*prmFiles)
     )
     struct.coordinates = parmed.load_file(pdbFile).coordinates
-    struct.box = [PBC[0], PBC[1], PBC[2], 90, 90, 90]
+    struct.box = PBC
     struct.save(f'{{outputPrefix}}.top', format='gromacs')
     struct.save(f'{{outputPrefix}}.gro')
 uObject = MDAnalysis.Universe('{inputPrefix}.psf', '{inputPrefix}.pdb')
-pbcVector = measurePBC(uObject)
-allAtoms = uObject.select_atoms('all')
-transformations.translate((-pbcVector[1] + pbcVector[0] / 2))(allAtoms)
-allAtoms.write('{inputPrefix}.pdb', 'pdb', bonds=None)
+box = centerForGromacs(uObject, '{inputPrefix}.pdb')
 charmmToGromacs(
     '{inputPrefix}.psf', 
     '{inputPrefix}.pdb',
     {forceFieldList},
-    pbcVector[0],
+    box,
     '{inputPrefix}_gmx'
 )'''
 
-amberToGromacsTemplate = string.Template('''
-import numpy as np
-import parmed, MDAnalysis
-from MDAnalysis import transformations
-def measurePBC(uObject):
-    atoms = uObject.select_atoms('all')
-    atomPositions = atoms.positions
-    xyz_array = np.transpose(atomPositions)
-    min_x = np.min(xyz_array[0])
-    max_x = np.max(xyz_array[0])
-    min_y = np.min(xyz_array[1])
-    max_y = np.max(xyz_array[1])
-    min_z = np.min(xyz_array[2])
-    max_z = np.max(xyz_array[2])
-    return [
-        np.array([max_x, max_y, max_z]) - np.array([min_x, min_y, min_z]),
-        (np.array([min_x, min_y, min_z]) + np.array([max_x, max_y, max_z])) / 2
-    ]
+amberToGromacsTemplate = string.Template(_gromacsCenter + '''
 def amberToGromacs(parmFile, rstFile, PBC, outputPrefix):
     struct = parmed.load_file(parmFile, xyz=rstFile)
     struct.coordinates = parmed.load_file(rstFile).coordinates
-    struct.box = [PBC[0], PBC[1], PBC[2], 90, 90, 90]
+    struct.box = PBC
     struct.save(f'{outputPrefix}.top', format='gromacs')
     struct.save(f'{outputPrefix}.gro')
 uObject = MDAnalysis.Universe('${inputPrefix}.parm7', '${inputPrefix}.pdb')
-pbcVector = measurePBC(uObject)
-allAtoms = uObject.select_atoms('all')
-transformations.translate((-pbcVector[1] + pbcVector[0] / 2))(allAtoms)
-allAtoms.write('${inputPrefix}.pdb', 'pdb', bonds=None)
+box = centerForGromacs(uObject, '${inputPrefix}.pdb')
 amberToGromacs(
     '${inputPrefix}.parm7',
     '${inputPrefix}.pdb',
-    pbcVector[0],
+    box,
     '${inputPrefix}_gmx',
 )
 ''')

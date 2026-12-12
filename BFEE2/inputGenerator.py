@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+from numbers import Integral
 
 import numpy as np
 
@@ -20,6 +21,17 @@ except ImportError:
 from BFEE2 import templates_namd, templates_readme
 
 
+_AMBER_MEMBRANE_GEOMETRY_ENABLED = False
+
+
+def checkMembraneSupport(forceFieldType, membraneProtein, route):
+    if forceFieldType == 'amber' and membraneProtein:
+        if route == 'alchemical':
+            raise ValueError('Amber alchemical generation does not support membrane proteins')
+        if not _AMBER_MEMBRANE_GEOMETRY_ENABLED:
+            raise ValueError('Input generation for Amber membrane systems is temporarily disabled.')
+
+
 # an runtime error
 # directory already exists
 class DirectoryExistError(RuntimeError):
@@ -31,6 +43,33 @@ class DirectoryExistError(RuntimeError):
 class FileTypeUnknownError(RuntimeError):
     def __init__(self, arg):
         self.args = arg
+
+def _validateInputs(forceFieldType, forceFieldFiles, stratification, enabled):
+    if forceFieldType not in ('charmm', 'amber'):
+        raise ValueError('Expected charmm or amber force field')
+    if forceFieldType == 'charmm':
+        names = set()
+        for filename in forceFieldFiles:
+            name = os.path.normcase(os.path.basename(filename))
+            if name in names:
+                raise ValueError(f'Duplicate CHARMM parameter filename: {name}')
+            names.add(name)
+    if stratification is None or len(stratification) != len(enabled):
+        raise ValueError(f'Expected {len(enabled)} window counts')
+    for stage, (count, active) in enumerate(zip(stratification, enabled), 1):
+        if active and (isinstance(count, bool) or not isinstance(count, Integral) or count <= 0):
+            raise ValueError(f'Stage {stage}: window count must be a positive integer')
+
+
+def _rmsdWindow(index, count):
+    return index / count * 3.0, (index + 1) / count * 3.0
+
+
+def _writeLigandXYZ(parser, directory, membraneProtein, forceFieldType, vmdPath, neutralizeLigOnly):
+    # Membrane systems use a separate reference generation path.
+    if not membraneProtein and (not vmdPath or forceFieldType == 'amber' or neutralizeLigOnly is None):
+        parser.saveFile('all', f'{directory}/ligandOnly.xyz', 'xyz')
+
 
 class inputGenerator():
     """generate all the inputs and define corresponding slots
@@ -98,12 +137,21 @@ class inputGenerator():
             CUDASOAIntegrator (bool, optional): Whether CUDASOA integrator is used. Default to False.
             timestep (float, optional): timestep of the simulation. Default to 2.0
             reEq (bool, optional): re-equilibration after histogram. Default to False.
-            useLDDM (bool, optional): whether the LDDM strategy is used. Default to False.
+            useLDDM (bool, optional): enable LDDM. Overrides doubleWide and reEq to True,
+                and considerRMSDCV, useLambdaABF and minBeforeSample to False.
             useLambdaABF (bool, optional): whether use WTM-lambdaABF instead of FEP. Default to False.
         """
 
-        assert(len(stratification) == 4)
-        assert(forceFieldType == 'charmm' or forceFieldType == 'amber')
+        if useLDDM:
+            doubleWide = True
+            reEq = True
+            considerRMSDCV = False
+            useLambdaABF = False
+            minBeforeSample = False
+
+        checkMembraneSupport(forceFieldType, membraneProtein, 'alchemical')
+        _validateInputs(forceFieldType, forceFieldFiles, stratification,
+                        (True, not useLDDM, True, considerRMSDCV))
 
         # determine the type of input top and coor file
         topType, coorType = self._determineFileType(topFile, coorFile)
@@ -112,10 +160,13 @@ class inputGenerator():
         # after copying files
         # the coordinate file is converted to pdb
         self._copyFiles(
-            path, topFile, topType, coorFile, coorType, forceFieldType, forceFieldFiles,
-            selectionPro, selectionLig, selectionPro, '', '',
-            'alchemical', membraneProtein, neutralizeLigOnly, vmdPath, 
-            considerRMSDCV, useLDDM, temperature, stratification[0])
+            path=path, topFile=topFile, topType=topType, coorFile=coorFile, coorType=coorType,
+            forceFieldType=forceFieldType, forceFieldFiles=forceFieldFiles,
+            selectionPro=selectionPro, selectionLig=selectionLig, selectionRef=selectionPro,
+            userProvidedPullingTop='', userProvidedPullingCoor='', jobType='alchemical',
+            membraneProtein=membraneProtein, neutralizeLigOnly=neutralizeLigOnly, vmdPath=vmdPath,
+            considerRMSDCV=considerRMSDCV, useLDDM=useLDDM, LDDMTemperature=temperature,
+            LDDMWindows=stratification[0])
 
         # get relative force field path
         relativeFFPath = []
@@ -124,12 +175,14 @@ class inputGenerator():
             relativeFFPath.append(f'../{name}')
         
         self._generateAlchemicalNAMDConfig(
-            path, forceFieldType, relativeFFPath, temperature, stratification, doubleWide, minBeforeSample,
-            membraneProtein, OPLSMixingRule=OPLSMixingRule, considerRMSDCV=considerRMSDCV,
+            path=path, forceFieldType=forceFieldType, forceFields=relativeFFPath, temperature=temperature,
+            stratification=stratification, doubleWide=doubleWide, minBeforeSample=minBeforeSample,
+            membraneProtein=membraneProtein, OPLSMixingRule=OPLSMixingRule, considerRMSDCV=considerRMSDCV,
             CUDASOAIntegrator=CUDASOAIntegrator, timestep=timestep, reEq=reEq, useLDDM=useLDDM, useLambdaABF=useLambdaABF
         )
         self._generateAlchemicalColvarsConfig(
-            path, topType, 'pdb', selectionPro, selectionLig, selectionPro, stratification, pinDownPro, useOldCv,
+            path=path, topType=topType, coorType='pdb', selectionPro=selectionPro, selectionLig=selectionLig,
+            selectionRef=selectionPro, stratification=stratification, pinDownPro=pinDownPro, useOldCv=useOldCv,
             considerRMSDCV=considerRMSDCV, reEq=reEq, useLDDM=useLDDM, useLambdaABF=useLambdaABF
         )
 
@@ -159,7 +212,8 @@ class inputGenerator():
         considerRMSDCV = True,
         GaWTM = False,
         CUDASOAIntegrator = False,
-        timestep = 2.0
+        timestep = 2.0,
+        selectionMembrane = ''
     ):
         """generate all the input files for NAMD geometric simulation
 
@@ -182,6 +236,9 @@ class inputGenerator():
             stratification (list, optional): number of windows for each simulation. 
                                              Defaults to [1,1,1,1,1,1,1,1].
             membraneProtein (bool, optional): whether simulation a membrane protein. Defaults to False.
+            selectionMembrane (str): MDAnalysis membrane selection for Amber membrane step 8.
+                cpptraj removes whole residues matching this or the protein selection.
+                Input generation for Amber membrane systems is temporarily disabled.
             neutralizeLigOnly (str or None, optional): 'NaCl', 'KCl', 'CaCl2' or None.
                                                        neutralize the lig-only system using the salt.
                                                        Defaluts to NaCl.
@@ -198,8 +255,14 @@ class inputGenerator():
             timestep (float, optional): timestep of the simulation. Default to 2.0
         """ 
 
-        assert(len(stratification) == 8)
-        assert(forceFieldType == 'charmm' or forceFieldType == 'amber')
+        checkMembraneSupport(forceFieldType, membraneProtein, 'geometric')
+        _validateInputs(forceFieldType, forceFieldFiles, stratification,
+                        (considerRMSDCV,) + (True,) * 6 + (considerRMSDCV,))
+        amberMembrane = forceFieldType == 'amber' and membraneProtein
+        if amberMembrane and considerRMSDCV and not selectionMembrane.strip():
+            raise ValueError('Specify a membrane selection for Amber step 8 in Advanced settings')
+        if MDEngine == 'gromacs' and (not np.isfinite(timestep) or timestep <= 0):
+            raise ValueError('GROMACS timestep must be positive and finite')
 
         if selectionRef == '':
             selectionRef = selectionPro
@@ -208,14 +271,53 @@ class inputGenerator():
         # However, whatever coorType is, NAMD only read pdb as coordinate
         topType, coorType = self._determineFileType(topFile, coorFile)
 
+        parser = None
+        stripMask = None
+        largeBox = None
+        largeProtein = None
+        if amberMembrane:
+            if os.path.exists(f'{path}/BFEE'):
+                raise DirectoryExistError('Directory exists')
+            parser = fileParser.fileParser(topFile, coorFile)
+            parser.originalBox(coorFile)  # Spatial selections require the restart cell.
+            if considerRMSDCV:
+                stripMask, retained, ligandIndex = parser.amberMembraneSelection(
+                    selectionPro, selectionLig, selectionMembrane)
+            # Parse selections on each original topology before moving its atoms.
+            selections = (selectionPro, selectionLig, selectionRef)
+            if not userProvidedPullingTop or not userProvidedPullingCoor:
+                raise ValueError('Amber membrane systems require both large box files for step 7')
+            large = fileParser.fileParser(userProvidedPullingTop, userProvidedPullingCoor)
+            large.originalBox(userProvidedPullingCoor)
+            largeSelections = tuple(large.fixedSelection(s) for s in selections)
+            largeProtein = largeSelections[0]
+            largeBox = (large, largeSelections)
+            selectionPro, selectionLig, selectionRef = map(parser.fixedSelection, selections)
+
         self._makeDirectories(path, 'geometric', considerRMSDCV=considerRMSDCV)
-        self._copyFiles(
-            path, topFile, topType, coorFile, coorType, forceFieldType, forceFieldFiles,
-            selectionPro, selectionLig, selectionRef, userProvidedPullingTop, userProvidedPullingCoor,
-            'geometric', membraneProtein, neutralizeLigOnly, vmdPath, considerRMSDCV=considerRMSDCV)
+        boxes = self._copyFiles(
+            path=path, topFile=topFile, topType=topType, coorFile=coorFile, coorType=coorType,
+            forceFieldType=forceFieldType, forceFieldFiles=forceFieldFiles,
+            selectionPro=selectionPro, selectionLig=selectionLig, selectionRef=selectionRef,
+            userProvidedPullingTop=userProvidedPullingTop, userProvidedPullingCoor=userProvidedPullingCoor,
+            jobType='geometric', membraneProtein=membraneProtein, neutralizeLigOnly=neutralizeLigOnly,
+            vmdPath=vmdPath, considerRMSDCV=considerRMSDCV,
+            preserveBoxes=MDEngine == 'gromacs', parser=parser, stripMask=stripMask, largeBox=largeBox)
         
         if MDEngine == 'gromacs':
-            self._makeGromacsTopGro(path, forceFieldType, forceFieldFiles, 'geometric', vmdPath, considerRMSDCV=considerRMSDCV)
+            self._makeGromacsTopGro(
+                path=path, forceFieldType=forceFieldType, forceFieldFiles=forceFieldFiles,
+                jobType='geometric', vmdPath=vmdPath, considerRMSDCV=considerRMSDCV, boxes=boxes)
+
+        if amberMembrane and considerRMSDCV:
+            # Use cpptraj's actual input after any GROMACS translation. Index the
+            # stripped PDB, not the original complex, when writing the NDX group.
+            prefix = f'{path}/BFEE/008_RMSDUnbound/ligandOnly'
+            final = fileParser.fileParser(f'{path}/BFEE/complex.pdb')
+            final.uObject.atoms[retained].write(f'{prefix}.pdb', bonds=None)
+            stripped = fileParser.fileParser(f'{prefix}.pdb')
+            stripped.saveFile('all', f'{prefix}.xyz', 'xyz')
+            stripped.uObject.atoms[ligandIndex].write(f'{prefix}.ndx', 'ndx', name='ligand')
 
         # get relative force field path
         relativeFFPath = []
@@ -225,27 +327,32 @@ class inputGenerator():
         
         if MDEngine == 'namd':
             self._generateGeometricNAMDConfig(
-                path, forceFieldType, relativeFFPath, temperature, stratification, membraneProtein,
+                path=path, forceFieldType=forceFieldType, forceFields=relativeFFPath, temperature=temperature,
+                stratification=stratification, membraneProtein=membraneProtein,
                 OPLSMixingRule=OPLSMixingRule, considerRMSDCV=considerRMSDCV, GaWTM=GaWTM,
                 CUDASOAIntegrator=CUDASOAIntegrator, timestep=timestep
             )
         elif MDEngine == 'gromacs':
             self._generateGeometricGromacsConfig(
-                path, forceFieldType, temperature, membraneProtein, considerRMSDCV=considerRMSDCV
+                path=path, forceFieldType=forceFieldType, temperature=temperature,
+                membraneProtein=membraneProtein, considerRMSDCV=considerRMSDCV,
+                timestep=timestep
             )
             
         self._generateGeometricColvarsConfig(
-            path, topType, coorType, selectionPro, selectionLig, selectionRef, 
-            stratification, pinDownPro, useOldCv, reflectionBoundary, MDEngine,
-            considerRMSDCV=considerRMSDCV, reweightAMD=False
+            path=path, topType=topType, coorType=coorType, selectionPro=selectionPro,
+            selectionLig=selectionLig, selectionRef=selectionRef, stratification=stratification,
+            pinDownPro=pinDownPro, useOldCv=useOldCv, reflectingBoundary=reflectionBoundary, unit=MDEngine,
+            considerRMSDCV=considerRMSDCV, reweightAMD=False, largeProtein=largeProtein
         )
         # for GaWTM-eABF simulations, two colvars config files are needed. One for pre-equilibration
         # and the other for production
         if GaWTM:
             self._generateGeometricColvarsConfig(
-                path, topType, coorType, selectionPro, selectionLig, selectionRef, 
-                stratification, pinDownPro, useOldCv, reflectionBoundary, MDEngine,
-                considerRMSDCV=considerRMSDCV, reweightAMD=True
+                path=path, topType=topType, coorType=coorType, selectionPro=selectionPro,
+                selectionLig=selectionLig, selectionRef=selectionRef, stratification=stratification,
+                pinDownPro=pinDownPro, useOldCv=useOldCv, reflectingBoundary=reflectionBoundary, unit=MDEngine,
+                considerRMSDCV=considerRMSDCV, reweightAMD=True, largeProtein=largeProtein
             )
 
         self._duplicateFileFolder(path, parallelRuns)
@@ -287,12 +394,7 @@ class inputGenerator():
         # if the folder already exists, raise an error
         if os.path.exists(f'{path}/BFEE'):
             raise DirectoryExistError('Directory exists')
-        os.mkdir(f'{path}/BFEE')
-
-        # readme file 
-        with pkg_resources.path(templates_readme, 'Readme_Gromacs_Geometrical.txt') as p:
-            shutil.copyfile(p, f'{path}/BFEE/Readme.txt')
-
+        # BFEEGromacs creates the directory after checking the include trees.
         bfee = BFEEGromacs(
             structureFile=pdbFile,
             topologyFile=topFile,
@@ -302,6 +404,8 @@ class inputGenerator():
             structureFormat=pdbFileFormat,
             ligandOnlyStructureFileFormat=ligandOnlyPdbFileFormat
         )
+        with pkg_resources.path(templates_readme, 'Readme_Gromacs_Geometrical.txt') as p:
+            shutil.copyfile(p, f'{path}/BFEE/Readme.txt')
         bfee.setProteinHeavyAtomsGroup(f'{selectionPro} and not (name H*)')
         bfee.setLigandHeavyAtomsGroup(f'{selectionLig} and not (name H*)')
         bfee.setSolventAtomsGroup(selectionSol)
@@ -435,7 +539,11 @@ class inputGenerator():
         considerRMSDCV = True,
         useLDDM = False,
         LDDMTemperature = 300.0,
-        LDDMWindows = 200
+        LDDMWindows = 200,
+        preserveBoxes = False,
+        parser = None,
+        stripMask = None,
+        largeBox = None
     ):
         """copy original and generate necessary topology/structure files
 
@@ -473,13 +581,25 @@ class inputGenerator():
                 shutil.copyfile(item, f'{path}/BFEE/{fileName}')
 
         # read the original topology and coordinate file
-        fParser = fileParser.fileParser(topFile, coorFile)
-            
+        fParser = parser if parser is not None else fileParser.fileParser(topFile, coorFile)
+        # Capture before any intermediate PDB write (limited CRYST1 precision).
+        boxes = {}
+        amberMembrane = jobType == 'geometric' and forceFieldType == 'amber' and membraneProtein
+        keepCell = preserveBoxes or amberMembrane
+        if keepCell:
+            boxes['complex'] = fParser.originalBox(coorFile)
+
         # check polar angles
         # if theta < 30 or > 150, then rotate 90 degrees to avoid polar angle invarience
-        if (fParser.measurePolarAngles(selectionRef, selectionLig)[0] > 150 \
-            or fParser.measurePolarAngles(selectionRef, selectionLig)[0] < 30):
-            fParser.rotateSystem('x', 90)
+        theta = fParser.measurePolarAngles(selectionRef, selectionLig)[0]
+        rotateComplex = theta > 150 or theta < 30
+        if rotateComplex:
+            if amberMembrane:
+                boxes['complex'] = fParser.rotateMembrane(boxes['complex'])
+            elif preserveBoxes:
+                boxes['complex'] = fParser.rotateForGromacs(boxes['complex'])
+            else:
+                fParser.rotateSystem('x', 90)
 
         # normalize/centerize coordinate
         fParser.centerSystem()
@@ -501,6 +621,19 @@ class inputGenerator():
         # cv definition file
         #shutil.copyfile(f'{sys.path[0]}/scripts/CVs.tcl', f'{path}/BFEE/CVs.tcl')
         
+        # Amber strip preserves atom order but renumbers atoms and residues.
+        # Resolve ligand indices on the original topology before that happens.
+        strippedLigand = selectionLig
+        retainedSelection = f'not ({selectionPro})'
+        if forceFieldType == 'amber' and not membraneProtein and (jobType == 'alchemical' or considerRMSDCV):
+            # Match cpptraj's :residue mask even when only a C-alpha was selected.
+            retainedSelection = f'not (same residue as ({selectionPro}))'
+            retained = fParser.uObject.select_atoms(retainedSelection).indices
+            ligand = fParser.uObject.select_atoms(selectionLig).indices
+            if not np.isin(ligand, retained).all():
+                raise fileParser.SelectionError('Protein selection removes ligand atoms!')
+            strippedLigand = 'index ' + ' '.join(map(str, np.searchsorted(retained, ligand)))
+
         # determine cation and anion
         if neutralizeLigOnly == 'NaCl':
             cation = 'SOD'
@@ -517,7 +650,9 @@ class inputGenerator():
         if jobType == 'geometric':
 
             # readme file 
-            with pkg_resources.path(templates_readme, 'Readme_NAMD_Geometrical.txt') as p:
+            readme = ('Readme_Amber_Membrane_Gromacs.txt' if preserveBoxes and amberMembrane
+                      else 'Readme_NAMD_Geometrical.txt')
+            with pkg_resources.path(templates_readme, readme) as p:
                 shutil.copyfile(p, f'{path}/BFEE/Readme.txt')
                 
             # script to update the center after equilibration
@@ -529,9 +664,9 @@ class inputGenerator():
             if considerRMSDCV:
                 if not membraneProtein:
                     fParser.saveFile(
-                        f'not {selectionPro}', f'{path}/BFEE/008_RMSDUnbound/ligandOnly.pdb', 'pdb'
+                        retainedSelection, f'{path}/BFEE/008_RMSDUnbound/ligandOnly.pdb', 'pdb'
                     )
-                else:
+                elif forceFieldType == 'charmm':
                     # membrane protein
                     fParser.saveFile(
                         f'{selectionLig}', f'{path}/BFEE/008_RMSDUnbound/ligandOnly.pdb', 'pdb'
@@ -583,20 +718,19 @@ class inputGenerator():
                     with open( f'{path}/BFEE/008_RMSDUnbound/008.0.1_removeProtein.cpptraj', 'w') as rScript:
                         rScript.write(
                             scriptTemplate.removeProteinAmberTemplate.substitute(
-                                path='../complex', 
-                                residueNum=fParser.getResid(selectionPro),
+                                path='../complex',
+                                residueNum=stripMask if stripMask is not None else fParser.getResid(selectionPro),
                                 outputPath=f'./ligandOnly'
                             )
                         )
-                # xyz and ndx for step 8
-                fParserStep8 = fileParser.fileParser(f'{path}/BFEE/008_RMSDUnbound/ligandOnly.pdb')
-                if not membraneProtein:
-                    # otherwise the xyz file will be generated by vmd
-                    if (vmdPath == '') or (forceFieldType == 'amber'):
-                        fParserStep8.saveFile('all', f'{path}/BFEE/008_RMSDUnbound/ligandOnly.xyz', 'xyz')
-                fParserStep8.saveNDX(
-                    [selectionLig], ['ligand'], f'{path}/BFEE/008_RMSDUnbound/ligandOnly.ndx', True
-                )
+                # Amber membrane references are written after complex.pdb is finalized.
+                if stripMask is None:
+                    fParserStep8 = fileParser.fileParser(f'{path}/BFEE/008_RMSDUnbound/ligandOnly.pdb')
+                    _writeLigandXYZ(fParserStep8, f'{path}/BFEE/008_RMSDUnbound', membraneProtein,
+                                    forceFieldType, vmdPath, neutralizeLigOnly)
+                    fParserStep8.saveNDX(
+                        [strippedLigand], ['ligand'], f'{path}/BFEE/008_RMSDUnbound/ligandOnly.ndx', True
+                    )
             
             # add water for step 7
             # this cannot be done in pure python
@@ -619,13 +753,31 @@ class inputGenerator():
                         )
             else:
                 # copy the user-provided large box
-                fParserStep7 = fileParser.fileParser(userProvidedPullingTop, userProvidedPullingCoor)
+                if largeBox is not None:
+                    fParserStep7, groups = largeBox
+                    selectionPro, selectionLig, selectionRef = groups
+                    fParserStep7.saveNDX(groups, ['protein', 'ligand', 'reference'],
+                                         f'{path}/BFEE/007_r/complex_largeBox.ndx')
+                else:
+                    fParserStep7 = fileParser.fileParser(userProvidedPullingTop, userProvidedPullingCoor)
+                if keepCell:
+                    boxes['large'] = fParserStep7.originalBox(userProvidedPullingCoor)
 
                 # check polar angles
                 # if theta < 30 or > 150, then rotate 90 degrees to avoid polar angle invarience
-                if (fParserStep7.measurePolarAngles(selectionRef, selectionLig)[0] > 150 \
-                    or fParserStep7.measurePolarAngles(selectionRef, selectionLig)[0] < 30):
-                    fParserStep7.rotateSystem('x', 90)
+                # The pulling restraints use the complex's angular frame. Near the
+                # cutoff, independent decisions can rotate only one of the boxes.
+                rotateLarge = rotateComplex
+                if not amberMembrane:
+                    theta = fParserStep7.measurePolarAngles(selectionRef, selectionLig)[0]
+                    rotateLarge = theta > 150 or theta < 30
+                if rotateLarge:
+                    if amberMembrane:
+                        boxes['large'] = fParserStep7.rotateMembrane(boxes['large'])
+                    elif preserveBoxes:
+                        boxes['large'] = fParserStep7.rotateForGromacs(boxes['large'])
+                    else:
+                        fParserStep7.rotateSystem('x', 90)
                 fParserStep7.centerSystem()
 
                 fParserStep7.saveFile(
@@ -665,10 +817,10 @@ class inputGenerator():
             if not membraneProtein:
                 # otherwise the these files will be generated by vmd
                 fParser.saveFile(
-                    f'not {selectionPro}', f'{path}/BFEE/ligandOnly.pdb', 'pdb'
+                    retainedSelection, f'{path}/BFEE/ligandOnly.pdb', 'pdb'
                 )
                 fParser.saveFile(
-                    f'not {selectionPro}', f'{path}/BFEE/fep_ligandOnly.pdb', 'pdb'
+                    retainedSelection, f'{path}/BFEE/fep_ligandOnly.pdb', 'pdb'
                 )
             # remove protein for the unbound state
             if forceFieldType == 'charmm':
@@ -695,7 +847,9 @@ class inputGenerator():
                             )
                         )
                         
-                # neutralization
+                # After neutralization, FEP marks all non-water, non-ion atoms as ligand.
+                # The membrane route solvates selectionLig alone. For non-membrane
+                # systems, selectionPro must remove all other solutes.
                 if neutralizeLigOnly is not None:
                     with open(f'{path}/BFEE/002.3.2_neutrilize.tcl', 'w') as rScript:
                         rScript.write(
@@ -729,12 +883,10 @@ class inputGenerator():
             
             # xyz and ndx
             fParserLigandOnly = fileParser.fileParser( f'{path}/BFEE/ligandOnly.pdb')
-            if not membraneProtein:
-                # otherwise the xyz file will be generated by vmd
-                if (vmdPath == '') or (forceFieldType == 'amber'):
-                    fParserLigandOnly.saveFile('all', f'{path}/BFEE/ligandOnly.xyz', 'xyz')
+            _writeLigandXYZ(fParserLigandOnly, f'{path}/BFEE', membraneProtein,
+                            forceFieldType, vmdPath, neutralizeLigOnly)
             fParserLigandOnly.saveNDX(
-                [selectionLig], ['ligand'], f'{path}/BFEE/ligandOnly.ndx', True
+                [strippedLigand], ['ligand'], f'{path}/BFEE/ligandOnly.ndx', True
             )
 
             # LDDM script for generating files
@@ -746,6 +898,8 @@ class inputGenerator():
                         )
                     )
             
+        return boxes
+
     def _makeGromacsTopGro(
         self,
         path,
@@ -753,7 +907,8 @@ class inputGenerator():
         forceFieldFiles,
         jobType = 'geometric',
         vmdPath = '',
-        considerRMSDCV = True
+        considerRMSDCV = True,
+        boxes = None
     ):
         """generate topology and coordinate files from CHARMM/Amber files for gromacs simulation
 
@@ -774,11 +929,8 @@ class inputGenerator():
 
         # read the original topology and coordinate file
         fParser = fileParser.fileParser(f'{path}/BFEE/complex.{topType}', f'{path}/BFEE/complex.{coorType}')
-        # pbc
-        pbc = fParser.measurePBC()
-        
-        # gromacs assume the center of system is at (x/2, y/2, z/2)
-        fParser.moveSystem(-pbc[1] + pbc[0] / 2)
+        boxes = boxes or {}
+        box = fParser.centerForGromacs(boxes.get('complex'))
         fParser.saveFile('all', f'{path}/BFEE/complex.{coorType}', coorType)
         
         if forceFieldType == 'charmm':
@@ -786,12 +938,12 @@ class inputGenerator():
                 f'{path}/BFEE/complex.psf', 
                 f'{path}/BFEE/complex.pdb',
                 forceFieldFiles,
-                pbc[0],
+                box,
                 f'{path}/BFEE/complex_gmx'
             )
         elif forceFieldType == 'amber':
             fileParser.amberToGromacs(
-                f'{path}/BFEE/complex.parm7', f'{path}/BFEE/complex.pdb', pbc[0], f'{path}/BFEE/complex_gmx'
+                f'{path}/BFEE/complex.parm7', f'{path}/BFEE/complex.pdb', box, f'{path}/BFEE/complex_gmx'
             )
             
         
@@ -801,8 +953,7 @@ class inputGenerator():
                     f'{path}/BFEE/007_r/complex_largeBox.psf', 
                     f'{path}/BFEE/007_r/complex_largeBox.pdb'
                 )
-                pbc_7 = fParser_7.measurePBC()
-                fParser_7.moveSystem(-pbc_7[1] + pbc_7[0] / 2)
+                box_7 = fParser_7.centerForGromacs(boxes.get('large'))
                 fParser_7.saveFile('all', f'{path}/BFEE/007_r/complex_largeBox.pdb', 'pdb')
 
                 if considerRMSDCV:
@@ -810,15 +961,14 @@ class inputGenerator():
                         f'{path}/BFEE/008_RMSDUnbound/ligandOnly.psf', 
                         f'{path}/BFEE/008_RMSDUnbound/ligandOnly.pdb'
                     )
-                    pbc_8 = fParser_8.measurePBC()
-                    fParser_8.moveSystem(-pbc_8[1] + pbc_8[0] / 2)
+                    box_8 = fParser_8.centerForGromacs()
                     fParser_8.saveFile('all', f'{path}/BFEE/008_RMSDUnbound/ligandOnly.pdb', 'pdb')
             
                 fileParser.charmmToGromacs(
                     f'{path}/BFEE/007_r/complex_largeBox.psf', 
                     f'{path}/BFEE/007_r/complex_largeBox.pdb',
                     forceFieldFiles,
-                    pbc_7[0],
+                    box_7,
                     f'{path}/BFEE/007_r/complex_largeBox_gmx'
                 )
                 
@@ -827,15 +977,16 @@ class inputGenerator():
                         f'{path}/BFEE/008_RMSDUnbound/ligandOnly.psf', 
                         f'{path}/BFEE/008_RMSDUnbound/ligandOnly.pdb',
                         forceFieldFiles,
-                        pbc_8[0],
+                        box_8,
                         f'{path}/BFEE/008_RMSDUnbound/ligandOnly_gmx'
                     )
             else:
+                local_parameters = ['../' + os.path.basename(p) for p in forceFieldFiles]
                 with open( f'{path}/BFEE/007_r/007.0.2_genGromacsTop.py', 'w') as rScript:
                     rScript.write(
                         scriptTemplate.charmmToGromacsTemplate(
                             inputPrefix='./complex_largeBox',
-                            forceFieldList=forceFieldFiles,
+                            forceFieldList=local_parameters,
                         )
                     )
                 
@@ -844,7 +995,7 @@ class inputGenerator():
                         rScript.write(
                             scriptTemplate.charmmToGromacsTemplate(
                                 inputPrefix='./ligandOnly',
-                                forceFieldList=forceFieldFiles,
+                                forceFieldList=local_parameters,
                             )
                         )
                 
@@ -854,14 +1005,13 @@ class inputGenerator():
                 f'{path}/BFEE/007_r/complex_largeBox.parm7', 
                 f'{path}/BFEE/007_r/complex_largeBox.pdb'
             )
-            pbc_7 = fParser_7.measurePBC()
-            fParser_7.moveSystem(-pbc_7[1] + pbc_7[0] / 2)
+            box_7 = fParser_7.centerForGromacs(boxes.get('large'))
             fParser_7.saveFile('all', f'{path}/BFEE/007_r/complex_largeBox.pdb', 'pdb')
             
             fileParser.amberToGromacs(
                 f'{path}/BFEE/007_r/complex_largeBox.parm7', 
                 f'{path}/BFEE/007_r/complex_largeBox.pdb',
-                pbc_7[0],
+                box_7,
                 f'{path}/BFEE/007_r/complex_largeBox_gmx'
             )
             
@@ -1648,7 +1798,8 @@ class inputGenerator():
         fParser = fileParser.fileParser(f'{path}/BFEE/complex.{topType}', f'{path}/BFEE/complex.{coorType}')
 
         # pbc
-        pbc = fParser.measurePBC()
+        useCell = forceFieldType == 'amber' and membraneProtein
+        pbc = fParser.namdCell() if useCell else fParser.measurePBC()
         
         # the extended water box
         # read the ligandOnly topology and coordinate file
@@ -1658,12 +1809,14 @@ class inputGenerator():
                 f'{path}/BFEE/007_r/complex_largeBox.{coorType}'
             )
             # pbc
-            pbcStep7 = fParserLargeBox.measurePBC()
+            pbcStep7 = fParserLargeBox.namdCell() if useCell else fParserLargeBox.measurePBC()
         else:
+            # No supplied pulling box: retain the legacy span-based estimate.
+            estimate = fParser.measurePBC() if useCell else pbc
             if not membraneProtein:
-                pbcStep7 = pbc + np.array([[24,24,24],[0,0,0]])
+                pbcStep7 = estimate + np.array([[24,24,24],[0,0,0]])
             else:
-                pbcStep7 = pbc + np.array([[0,0,32],[0,0,0]])
+                pbcStep7 = estimate + np.array([[0,0,32],[0,0,0]])
 
         # read the ligandOnly topology and coordinate file
         if os.path.exists(f'{path}/BFEE/008_RMSDUnbound/ligandOnly.{topType}'):
@@ -2121,9 +2274,10 @@ class inputGenerator():
         forceFieldType,
         temperature,
         membraneProtein = False,
-        considerRMSDCV = True
+        considerRMSDCV = True,
+        timestep = 2.0
     ):
-        """generate NAMD config fils for the geometric route
+        """generate GROMACS config files for the geometric route
 
         Args:
             path (str): the directory for generation of all the files
@@ -2133,6 +2287,10 @@ class inputGenerator():
             considerRMSDCV (bool, optional): Whethre consider the RMSD CV. Default to True.
         """
         
+        # The converted Amber membrane route uses integrated GROMACS Colvars.
+        useColvars = forceFieldType == 'amber' and membraneProtein
+        abfCV = 'colvars_1.dat' if useColvars else None
+
         # 000_eq
         with open(f'{path}/BFEE/000_eq/000.1_min.mdp', 'w') as gromacsConfig:
             gromacsConfig.write(
@@ -2141,9 +2299,9 @@ class inputGenerator():
         with open(f'{path}/BFEE/000_eq/000.2_eq.mdp', 'w') as gromacsConfig:
             gromacsConfig.write(
                 self.cTemplate.gromacsConfigTemplate(
-                    forceFieldType, temperature, 5000000,
+                    forceFieldType, temperature, 5000000, timestep=timestep,
                     membraneProtein=membraneProtein,
-                    generateVelocities=True
+                    generateVelocities=True, colvarsFile='colvars.dat' if useColvars else None
                 )
             )
 
@@ -2152,9 +2310,9 @@ class inputGenerator():
             with open(f'{path}/BFEE/001_RMSDBound/001_abf.mdp', 'w') as gromacsConfig:
                 gromacsConfig.write(
                     self.cTemplate.gromacsConfigTemplate(
-                        forceFieldType, temperature, 5000000,
+                        forceFieldType, temperature, 5000000, timestep=timestep,
                         membraneProtein=membraneProtein,
-                        generateVelocities=False
+                        generateVelocities=False, colvarsFile=abfCV
                     )
                 )
 
@@ -2162,9 +2320,9 @@ class inputGenerator():
         with open(f'{path}/BFEE/002_EulerTheta/002_abf.mdp', 'w') as gromacsConfig:
             gromacsConfig.write(
                 self.cTemplate.gromacsConfigTemplate(
-                    forceFieldType, temperature, 5000000,
+                    forceFieldType, temperature, 5000000, timestep=timestep,
                     membraneProtein=membraneProtein,
-                    generateVelocities=False
+                    generateVelocities=False, colvarsFile=abfCV
                 )
             )
 
@@ -2172,9 +2330,9 @@ class inputGenerator():
         with open(f'{path}/BFEE/003_EulerPhi/003_abf.mdp', 'w') as gromacsConfig:
             gromacsConfig.write(
                 self.cTemplate.gromacsConfigTemplate(
-                    forceFieldType, temperature, 5000000,
+                    forceFieldType, temperature, 5000000, timestep=timestep,
                     membraneProtein=membraneProtein,
-                    generateVelocities=False
+                    generateVelocities=False, colvarsFile=abfCV
                 )
             )
 
@@ -2182,9 +2340,9 @@ class inputGenerator():
         with open(f'{path}/BFEE/004_EulerPsi/004_abf.mdp', 'w') as gromacsConfig:
             gromacsConfig.write(
                 self.cTemplate.gromacsConfigTemplate(
-                    forceFieldType, temperature, 5000000,
+                    forceFieldType, temperature, 5000000, timestep=timestep,
                     membraneProtein=membraneProtein,
-                    generateVelocities=False
+                    generateVelocities=False, colvarsFile=abfCV
                 )
             )
 
@@ -2192,9 +2350,9 @@ class inputGenerator():
         with open(f'{path}/BFEE/005_PolarTheta/005_abf.mdp', 'w') as gromacsConfig:
             gromacsConfig.write(
                 self.cTemplate.gromacsConfigTemplate(
-                    forceFieldType, temperature, 5000000,
+                    forceFieldType, temperature, 5000000, timestep=timestep,
                     membraneProtein=membraneProtein,
-                    generateVelocities=False
+                    generateVelocities=False, colvarsFile=abfCV
                 )
             )
 
@@ -2202,9 +2360,9 @@ class inputGenerator():
         with open(f'{path}/BFEE/006_PolarPhi/006_abf.mdp', 'w') as gromacsConfig:
             gromacsConfig.write(
                 self.cTemplate.gromacsConfigTemplate(
-                    forceFieldType, temperature, 5000000,
+                    forceFieldType, temperature, 5000000, timestep=timestep,
                     membraneProtein=membraneProtein,
-                    generateVelocities=False
+                    generateVelocities=False, colvarsFile=abfCV
                 )
             )
 
@@ -2217,18 +2375,18 @@ class inputGenerator():
         with open(f'{path}/BFEE/007_r/007.2_eq.mdp', 'w') as gromacsConfig:
             gromacsConfig.write(
                 self.cTemplate.gromacsConfigTemplate(
-                    forceFieldType, temperature, 5000000,
+                    forceFieldType, temperature, 5000000, timestep=timestep,
                     membraneProtein=membraneProtein,
-                    generateVelocities=True
+                    generateVelocities=True, colvarsFile='colvars_eq.dat' if useColvars else None
                 )
             )
         # abf
         with open(f'{path}/BFEE/007_r/007.3_abf.mdp', 'w') as gromacsConfig:
             gromacsConfig.write(
                 self.cTemplate.gromacsConfigTemplate(
-                    forceFieldType, temperature, 20000000,
+                    forceFieldType, temperature, 20000000, timestep=timestep,
                     membraneProtein=membraneProtein,
-                    generateVelocities=False
+                    generateVelocities=False, colvarsFile=abfCV
                 )
             )
 
@@ -2242,8 +2400,8 @@ class inputGenerator():
             with open(f'{path}/BFEE/008_RMSDUnbound/008.2_eq.mdp', 'w') as gromacsConfig:
                 gromacsConfig.write(
                     self.cTemplate.gromacsConfigTemplate(
-                        forceFieldType, temperature, 1000000,
-                        membraneProtein=membraneProtein,
+                        forceFieldType, temperature, 1000000, timestep=timestep,
+                        membraneProtein=membraneProtein and forceFieldType != 'amber',
                         generateVelocities=True
                     )
                 )
@@ -2251,9 +2409,9 @@ class inputGenerator():
             with open(f'{path}/BFEE/008_RMSDUnbound/008.3_abf.mdp', 'w') as gromacsConfig:
                 gromacsConfig.write(
                     self.cTemplate.gromacsConfigTemplate(
-                        forceFieldType, temperature, 5000000,
-                        membraneProtein=membraneProtein,
-                        generateVelocities=False
+                        forceFieldType, temperature, 5000000, timestep=timestep,
+                        membraneProtein=membraneProtein and forceFieldType != 'amber',
+                        generateVelocities=False, colvarsFile=abfCV
                     )
                 )
 
@@ -2271,7 +2429,8 @@ class inputGenerator():
         reflectingBoundary=False,
         unit='namd',
         considerRMSDCV=True,
-        reweightAMD=False
+        reweightAMD=False,
+        largeProtein=None
     ):
         """generate Colvars config fils for geometric route
 
@@ -2312,7 +2471,7 @@ class inputGenerator():
         
         if os.path.exists(f'{path}/BFEE/007_r/complex_largeBox.{topType}'):
             fParserLargeBox = fileParser.fileParser(f'{path}/BFEE/007_r/complex_largeBox.pdb')
-            centerLargeBox = fParserLargeBox.measureCenter(selectionPro)
+            centerLargeBox = fParserLargeBox.measureCenter(largeProtein or selectionPro)
         else:
             centerLargeBox = center
 
@@ -2397,13 +2556,14 @@ class inputGenerator():
         # 001_RMSDBound
         if considerRMSDCV:
             for i in range(stratification[0]):
+                lower, upper = _rmsdWindow(i, stratification[0])
                 with open(f'{path}/BFEE/001_RMSDBound/colvars_{i+1}.{colvarPostfix}', 'w') as colvarsConfig:
                     colvarsConfig.write(
                         self.cTemplate.cvHeadTemplate('../complex.ndx', reweightAMD=reweightAMD)
                     )
                     colvarsConfig.write(
                         self.cTemplate.cvRMSDTemplate(
-                            True, float(i)/stratification[0] * 3.0, float(i+1)/stratification[0] * 3.0, '../complex.xyz',
+                            True, lower, upper, '../complex.xyz',
                             extendedLagrangian = True, reflectingBoundary = reflectingBoundary,
                             unit = unit
                         )
@@ -2418,7 +2578,7 @@ class inputGenerator():
                     if not reflectingBoundary:
                         colvarsConfig.write(
                             self.cTemplate.cvHarmonicWallsTemplate(
-                                'RMSD', float(i)/stratification[0] * 3.0, float(i+1)/stratification[0] * 3.0,
+                                'RMSD', lower, upper,
                                 unit = unit
                             )
                         )
@@ -2743,11 +2903,15 @@ class inputGenerator():
                     )
 
         # 007_r
+        # Appending water to the complex preserves the original atom indices.
+        # User-provided large boxes that reuse complex.ndx must also preserve
+        # the indices of the protein, ligand and reference atoms.
+        pullingIndex = './complex_largeBox.ndx' if largeProtein is not None else '../complex.ndx'
         if not reweightAMD:
             # eq
             with open(f'{path}/BFEE/007_r/colvars_eq.{colvarPostfix}', 'w') as colvarsConfig:
                 colvarsConfig.write(
-                    self.cTemplate.cvHeadTemplate('../complex.ndx')
+                    self.cTemplate.cvHeadTemplate(pullingIndex)
                 )
                 colvarsConfig.write(
                     self.cTemplate.cvRMSDTemplate(
@@ -2818,7 +2982,7 @@ class inputGenerator():
         for i in range(stratification[6]):
             with open(f'{path}/BFEE/007_r/colvars_{i+1}.{colvarPostfix}', 'w') as colvarsConfig:
                 colvarsConfig.write(
-                    self.cTemplate.cvHeadTemplate('../complex.ndx', reweightAMD=reweightAMD)
+                    self.cTemplate.cvHeadTemplate(pullingIndex, reweightAMD=reweightAMD)
                 )
                 colvarsConfig.write(
                     self.cTemplate.cvRMSDTemplate(
@@ -2907,13 +3071,14 @@ class inputGenerator():
         # 008_RMSDUnbound
         if considerRMSDCV:
             for i in range(stratification[7]):
+                lower, upper = _rmsdWindow(i, stratification[7])
                 with open(f'{path}/BFEE/008_RMSDUnbound/colvars_{i+1}.{colvarPostfix}', 'w') as colvarsConfig:
                     colvarsConfig.write(
                         self.cTemplate.cvHeadTemplate('./ligandOnly.ndx', reweightAMD=reweightAMD)
                     )
                     colvarsConfig.write(
                         self.cTemplate.cvRMSDTemplate(
-                            True, float(i)/stratification[7] * 3.0, float(i+1)/stratification[7] * 3.0, './ligandOnly.xyz',
+                            True, lower, upper, './ligandOnly.xyz',
                             extendedLagrangian = True, reflectingBoundary = reflectingBoundary,
                             unit = unit
                         )
@@ -2928,7 +3093,7 @@ class inputGenerator():
                     if not reflectingBoundary:
                         colvarsConfig.write(
                             self.cTemplate.cvHarmonicWallsTemplate(
-                                'RMSD', float(i)/stratification[7] * 3.0, float(i+1)/stratification[7] * 3.0,
+                                'RMSD', lower, upper,
                                 unit = unit
                             )
                         )

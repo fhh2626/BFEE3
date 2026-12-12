@@ -43,9 +43,15 @@ class NAMDParser:
         else:
             self._windows, self._deltaU_data = self._read_double_wide_fepout(forward_file)
             
-        if len(self._windows) != len(self._deltaU_data):
-            raise RuntimeError('Internal numbers of windows and deltaU do not match! This is a bug!')
-        
+        if not self._windows or len(self._windows) != len(self._deltaU_data):
+            raise RuntimeError('Missing FEP windows or samples')
+        # Both formats are used for cumulative profiles. Matching counts alone
+        # do not rule out a missing interior interval.
+        direction = self._windows[0][1] - self._windows[0][0]
+        for i, (start, end) in enumerate(self._windows):
+            if not (end - start) * direction > 0 or (i and start != self._windows[i-1][1]):
+                raise RuntimeError('Discontinuous or reversed FEP window')
+
     def _read_fepout(self, fepout_file: str) -> Tuple[List[Tuple[float, float]], List[NDArray]]:
         """ Read an NAMD fepout file. Return the window and deltaU information
 
@@ -60,30 +66,26 @@ class NAMDParser:
         
         windows = []
         deltaU = []
+        collecting = False
         with open(fepout_file, 'r') as input_fepout:
-            while True:
-                line = input_fepout.readline()
-                if not line:
-                    break
-                
+            for line in input_fepout:
                 if line.startswith('#NEW FEP WINDOW:'):
-                    splitedLine = line.strip().split()
-                    windows.append((float(splitedLine[6]), float(splitedLine[8])))
-                    continue
-                
-                if line.startswith('#STARTING COLLECTION'):
-                    # collecting deltaU
-                    deltaU_per_window = []
-                    while True:
-                        line = input_fepout.readline()
-                        if line.startswith('FepEnergy:'):
-                            splitedLine = line.strip().split()
-                            deltaU_per_window.append(float(splitedLine[6]))
-                        else:
-                            deltaU.append(np.array(deltaU_per_window))
-                            break
-                        
-        return windows, deltaU
+                    if len(windows) != len(deltaU):
+                        raise RuntimeError('Missing FEP collection')
+                    fields = line.split()
+                    windows.append((float(fields[6]), float(fields[8])))
+                    collecting = False
+                elif line.startswith('#STARTING COLLECTION'):
+                    if len(windows) != len(deltaU) + 1:
+                        raise RuntimeError('Unexpected FEP collection')
+                    deltaU.append([])
+                    collecting = True
+                elif collecting and line.startswith('FepEnergy:'):
+                    deltaU[-1].append(float(line.split()[6]))
+                else:
+                    collecting = False
+
+        return windows, [np.array(samples) for samples in deltaU]
     
     def _read_double_wide_fepout(self, fepout_file: str) -> Tuple[List[Tuple[float, float]], List[Tuple[NDArray, NDArray]]]:
         """ Read an NAMD double-wide fepout file. Return the window and bidirectional deltaU information 
@@ -109,16 +111,16 @@ class NAMDParser:
                 if not line:
                     break
                 
-                if line.startswith('#NEW FEP WINDOW: LAMBDA SET TO 1') and windows != []:
-                    last_window = True
-                if line.startswith('#NEW FEP WINDOW: LAMBDA SET TO 0 ') and windows != []:
-                    last_window = True
-                
-                if not last_window:
-                    if line.startswith('#NEW FEP WINDOW:'):
-                        splitedLine = line.strip().split()
-                        windows.append((float(splitedLine[6]), float(splitedLine[8])))
-                        continue
+                if line.startswith('#NEW FEP WINDOW:'):
+                    fields = line.split()
+                    start, end = float(fields[6]), float(fields[8])
+                    last_window = bool(windows) and start in (0.0, 1.0)
+                    if last_window:
+                        if (end, start) != windows[-1]:
+                            raise RuntimeError('Invalid terminal double-wide FEP window')
+                    else:
+                        windows.append((start, end))
+                    continue
                 
                 if line.startswith('#STARTING COLLECTION'):
                     # collecting deltaU
@@ -172,17 +174,21 @@ class NAMDParser:
                                                                              bidirectional simulations 
         """
                 
+        for windows, samples in (forward_data, backward_data):
+            if not windows or len(windows) != len(samples) or any(len(s) == 0 for s in samples):
+                raise RuntimeError('Missing FEP windows or samples')
+            if len(set(windows)) != len(windows):
+                raise RuntimeError('Duplicate FEP window')
+
+        backward = dict(zip(*backward_data))
         merged_data = []
-        
-        for i in range(len(forward_data[0])):
-            for j in range(len(backward_data[0])):
-                if forward_data[0][i][0] == backward_data[0][j][1] and \
-                    forward_data[0][i][1] == backward_data[0][j][0]:
-                    merged_data.append((forward_data[1][i], backward_data[1][j]))
-                    break
-            else:
-                raise RuntimeError('Error! the forward and backward files do not match!')
-        
+        for (start, end), samples in zip(*forward_data):
+            reverse = backward.pop((end, start), None)
+            if reverse is None:
+                raise RuntimeError('Missing reverse FEP window')
+            merged_data.append((samples, reverse))
+        if backward:
+            raise RuntimeError('Extra reverse FEP window')
         return forward_data[0], merged_data
     
     def get_data(self) -> Tuple[List[Tuple[float, float]], List[Tuple[NDArray, NDArray]]]:
@@ -415,48 +421,42 @@ class FEPAnalyzer:
         Returns:
             bool: Whether merge is successful
         """
-        if len(window_boundaries) != len(self._windows):
-            print(1)
+        n = len(self._windows)
+        if not n or len(window_boundaries) != n or len(deltaU_data) != n:
             return False
-        
-        #for i in range(len(window_boundaries)):
-        #    print(f'FEP: {self._windows[i]}   Colvars: {window_boundaries[i]}')
-        #    print(f'FEP: {len(deltaU_data[i][0])}   Colvars: {len(self._deltaU_data[i][0])}')
 
-        for i in range(len(window_boundaries)):
-            if (len(deltaU_data[i][0]) - 1) != len(self._deltaU_data[i][0]) \
-                and (len(deltaU_data[i][0]) - 1) != len(self._deltaU_data[i][0]) / 2 \
-                and len(deltaU_data[i][0]) != len(self._deltaU_data[i][0]) \
-                and len(deltaU_data[i][0]) != len(self._deltaU_data[i][0]) / 2:
+        # LDDM templates advance Colvars 0->1 while FEP runs 1->0.
+        # Accept one convention for the whole schedule, allowing output rounding.
+        cv = np.asarray(self._windows)
+        fep = np.asarray(window_boundaries)
+        if cv.shape != (n, 2) or fep.shape != cv.shape:
+            return False
+        if not any(np.allclose(fep, schedule, rtol=0, atol=1e-6)
+                   for schedule in (cv, 1 - cv)):
+            return False
+
+        merged = []
+        for existing, incoming in zip(self._deltaU_data, deltaU_data):
+            if len(existing) != 2 or len(incoming) != 2:
                 return False
-            if (len(deltaU_data[i][1]) - 1) != len(self._deltaU_data[i][1]) \
-                and (len(deltaU_data[i][1]) - 1) != len(self._deltaU_data[i][1]) / 2 \
-                and len(deltaU_data[i][1]) != len(self._deltaU_data[i][1]) \
-                and len(deltaU_data[i][1]) != len(self._deltaU_data[i][1]) / 2:
-                return False
-            if (len(deltaU_data[i][0]) - 1) == len(self._deltaU_data[i][0]):
-                temp_forward = self._deltaU_data[i][0] + deltaU_data[i][0][:-1]
-            elif (len(deltaU_data[i][0]) - 1) == len(self._deltaU_data[i][0]) / 2:
-                temp_forward = self._deltaU_data[i][0][1::2] 
-                temp_forward += deltaU_data[i][0][:-1]
-            elif len(deltaU_data[i][0]) == len(self._deltaU_data[i][0]):
-                temp_forward = self._deltaU_data[i][0] + deltaU_data[i][0]
-            elif len(deltaU_data[i][0]) == len(self._deltaU_data[i][0]) / 2:
-                temp_forward = self._deltaU_data[i][0][1::2] 
-                temp_forward += deltaU_data[i][0]
+            pair = []
+            for offset, base, extra in zip((1, 0), existing, incoming):
+                # Preserve alternating samples and optional final extra sample.
+                size = len(base)
+                if not size or not len(extra):
+                    return False
+                if len(extra) == size + 1:
+                    extra = extra[:-1]
+                elif 2 * (len(extra) - 1) == size:
+                    base, extra = base[offset::2], extra[:-1]
+                elif len(extra) != size:
+                    if 2 * len(extra) != size:
+                        return False
+                    base = base[offset::2]
+                pair.append(base + extra)
+            merged.append(tuple(pair))
 
-            if (len(deltaU_data[i][1]) - 1) == len(self._deltaU_data[i][1]):
-                temp_backward = self._deltaU_data[i][1] + deltaU_data[i][1][:-1]
-            elif (len(deltaU_data[i][1]) - 1) == len(self._deltaU_data[i][1]) / 2:
-                temp_backward = self._deltaU_data[i][1][::2] 
-                temp_backward += deltaU_data[i][1][:-1]
-            elif len(deltaU_data[i][1]) == len(self._deltaU_data[i][1]):
-                temp_backward = self._deltaU_data[i][1] + deltaU_data[i][1]
-            elif len(deltaU_data[i][1]) == len(self._deltaU_data[i][1]) / 2:
-                temp_backward = self._deltaU_data[i][1][::2] 
-                temp_backward += deltaU_data[i][1]
-            self._deltaU_data[i] = (temp_forward, temp_backward)
-
+        self._deltaU_data = merged
         return True
     
     def FEP_free_energy(self) -> Tuple[List[Tuple[float, float]], List[NDArray], List[NDArray]]:
@@ -494,6 +494,9 @@ class FEPAnalyzer:
             Tuple[List[Tuple[float, float]], List[NDArray], List[NDArray]]: window boundaries, free energies and errors
         """
         
+        # Reject interrupted windows before entering the iterative estimator.
+        for samples in self._deltaU_data:
+            self._check_BAR_samples(samples, block_size)
         free_energies = []
         errors = []
         for i in range(len(self._windows)):
@@ -540,6 +543,16 @@ class FEPAnalyzer:
         
         return dA
     
+    @staticmethod
+    def _check_BAR_samples(deltaU, block_size):
+        forward_size, backward_size = map(len, deltaU)
+        if min(forward_size, backward_size) <= block_size:
+            raise RuntimeError(
+                f'Insufficient samples for BAR bootstrap: each direction needs more than '
+                f'{block_size} samples (forward: {forward_size}, backward: {backward_size}).'
+            )
+        return forward_size, backward_size
+
     def _BAR_error_estimator(
         self, 
         deltaU: Tuple[NDArray, NDArray], 
@@ -560,12 +573,9 @@ class FEPAnalyzer:
             float: error of the free-energy estimator
         """
         
-        forward_size = len(deltaU[0])
-        backward_size = len(deltaU[1])
-        bootstrap_samples = int(np.max((forward_size, backward_size)) / block_size)
-        
-        if bootstrap_samples < 1:
-            raise RuntimeError('Error! block_size larger than sample size!')
+        # Production runs normally yield many more samples than one block.
+        forward_size, backward_size = self._check_BAR_samples(deltaU, block_size)
+        bootstrap_samples = max(forward_size, backward_size) // block_size
         
         # block bootstrap
         estimates = np.zeros(n_bootstrap)

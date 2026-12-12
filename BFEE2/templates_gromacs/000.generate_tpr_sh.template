@@ -1,11 +1,8 @@
 #!/bin/sh
+set -e
 
 # define the binary of gromacs
-if which gmx_mpi &> /dev/null; then
-    GMX_BIN=$(which gmx_mpi)
-else which gmx &> /dev/null;
-    GMX_BIN=$(which gmx)
-fi
+GMX_BIN=$(command -v gmx_mpi || command -v gmx) || exit 1
 echo "Will use the gromacs executable binary at $GMX_BIN"
 
 # input (.gro, .top and .mdp) and output (.tpr)
@@ -19,13 +16,13 @@ TOP_FILE=$TOP_FILE_TEMPLATE
 # generate the tpr file
 OUTPUT_BASENAME=$(basename "$(pwd)")
 TPR_FILE="$OUTPUT_BASENAME.tpr"
-NEW_MDP_FILE="$OUTPUT_BASENAME.mdp"
+NEW_MDP_FILE="$OUTPUT_BASENAME.new.mdp"
 echo "Making gromacs tpr file ($TPR_FILE)..."
-$GMX_BIN grompp -f $MDP_FILE -c $GRO_FILE -p $TOP_FILE -o $TPR_FILE -po $NEW_MDP_FILE
+"$GMX_BIN" grompp -f "$MDP_FILE" -c "$GRO_FILE" -p "$TOP_FILE" -o "$TPR_FILE" -po "$NEW_MDP_FILE"
 
 # run the PMF calculation
 mkdir -p output
 DEFAULT_OUTPUT_FILENAME="output/$OUTPUT_BASENAME.out"
 # $GMX_BIN mdrun -ntmpi 1 -ntomp 4 -nb gpu -pme gpu -gpu_id 0 -s $TPR_FILE -deffnm $DEFAULT_OUTPUT_FILENAME -colvars colvar.dat
 echo "You can now run gromacs by the following example:"
-echo "$GMX_BIN mdrun -ntmpi 1 -ntomp 4 -nb gpu -pme gpu -gpu_id 0 -s $TPR_FILE -deffnm $DEFAULT_OUTPUT_FILENAME"
+echo "\"$GMX_BIN\" mdrun -ntmpi 1 -ntomp 4 -nb gpu -pme gpu -gpu_id 0 -s \"$TPR_FILE\" -deffnm \"$DEFAULT_OUTPUT_FILENAME\""

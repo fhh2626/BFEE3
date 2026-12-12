@@ -2,6 +2,13 @@
 
 import numpy as np
 
+
+def _rmsdBoundary(value, precision):
+    # Keep the usual formatting unless it would move a window boundary.
+    text = f'{value:.{precision}f}'
+    return text if abs(float(text) - value) < 1e-12 else f'{value:.12g}'
+
+
 class configTemplate:
     ''' generate NAMD/Gromacs/Colvars config files
         In the Colvars config file, ndx and xyz files are used to indicate the group of atoms
@@ -127,13 +134,17 @@ pairlistdist         12.0               \n'
 vdwGeometricSigma    yes               \n'
 
         if NAMDRestartCoor == '' and NAMDRestartVel == '' and NAMDRestartXsc == '' and isinstance(PBCCondition, np.ndarray):
-            # set temperature
-            configString += f'\
-temperature    {temperature}                      \n\
-cellBasisVector1    {PBCCondition[0][0]} 0 0         \n\
-cellBasisVector2    0 {PBCCondition[0][1]} 0         \n\
-cellBasisVector3    0 0 {PBCCondition[0][2]}         \n\
-cellOrigin    {PBCCondition[1][0]} {PBCCondition[1][1]} {PBCCondition[1][2]}  \n'
+            # Accept full cell vectors as well as the original lengths + origin.
+            if PBCCondition.shape == (4, 3):
+                vectors = PBCCondition[:3]
+            else:
+                x, y, z = PBCCondition[0]
+                vectors = ((x, 0, 0), (0, y, 0), (0, 0, z))
+            configString += f'temperature    {temperature}                      \n'
+            for i, (x, y, z) in enumerate(vectors, 1):
+                configString += f'cellBasisVector{i}    {x} {y} {z}         \n'
+            x, y, z = PBCCondition[-1]
+            configString += f'cellOrigin    {x} {y} {z}  \n'
         elif NAMDRestartCoor != '' and NAMDRestartVel != '' and NAMDRestartXsc != '' and PBCCondition == '':
             # restart from files
             configString += f'\
@@ -359,7 +370,9 @@ pbc             = xyz       \n'
                             temperature,
                             numSteps,
                             membraneProtein = False,
-                            generateVelocities = True
+                            generateVelocities = True,
+                            timestep = 2.0,
+                            colvarsFile = None
                             ):
         """the gromacs config file template
 
@@ -369,6 +382,7 @@ pbc             = xyz       \n'
             numSteps (int): number of steps of the simulation
             membraneProtein (bool, optional): whether simulating a membrame protein. Defaults to False.
             generateVelocities (bool, optional): whether generate velocities. Defaults to True.
+            timestep (float): time step in fs, converted to ps for GROMACS.
             
         Returns:
             str: a Gromacs config string if succeed, and empty string otherwise
@@ -377,7 +391,7 @@ pbc             = xyz       \n'
         configString = f'\
 integrator              = md                \n\
 nsteps                  = {numSteps}        \n\
-dt                      = 0.002             \n\
+dt                      = {timestep / 1000}             \n\
 nstxout                 = 5000              \n\
 nstvout                 = 5000              \n\
 nstenergy               = 5000              \n\
@@ -433,6 +447,8 @@ gen_vel                 = yes                    \n\
 gen_temp                = {temperature}          \n\
 gen_seed                = -1                     \n'
 
+        if colvarsFile:
+            configString += f'colvars-active = yes\ncolvars-configfile = {colvarsFile}\n'
         return configString
     
     def cvLambdaTemplate(self, bins):
@@ -489,15 +505,16 @@ colvar {{                                \n\
         elif unit == 'gromacs':
             scaleFactor = 0.1
 
+        precision = 3 if unit == 'gromacs' else 2
         string = f'\
 colvar {{                                    \n\
     name RMSD                                \n'
 
         if setBoundary:
             string += f'\
-    width {0.05 * scaleFactor:.2f}                               \n\
-    lowerboundary {lowerBoundary * scaleFactor:.2f}            \n\
-    upperboundary {upperBoundary * scaleFactor:.2f}            \n'
+    width {0.05 * scaleFactor:.{precision}f}                               \n\
+    lowerboundary {_rmsdBoundary(lowerBoundary * scaleFactor, precision)}            \n\
+    upperboundary {_rmsdBoundary(upperBoundary * scaleFactor, precision)}            \n'
     
         if setBoundary and reflectingBoundary:
             string += f'\
@@ -509,7 +526,7 @@ colvar {{                                    \n\
     subtractAppliedForce on                  \n\
     expandboundaries  on                     \n\
     extendedLagrangian on                    \n\
-    extendedFluctuation {0.05 * scaleFactor:.2f}                 \n'
+    extendedFluctuation {0.05 * scaleFactor:.{precision}f}                 \n'
 
         string += f'\
     rmsd {{                                  \n\
@@ -956,13 +973,25 @@ indexFile                 {indexFile}      \n'
         else:
             scaleFactor = 1
             
+        # Colvars normalizes the wall displacement by width, so only energy
+        # units change (kcal/mol in NAMD, kJ/mol in GROMACS).
+        wallConstant = 0.8368 if unit == 'gromacs' else 0.2
+        # Match the precision of the corresponding CV boundaries.
+        precision = 2 if distanceCV else 1
+        if cv == 'RMSD':
+            precision = 3 if unit == 'gromacs' else 2
+            lower = _rmsdBoundary(lowerWall * scaleFactor, precision)
+            upper = _rmsdBoundary(upperWall * scaleFactor, precision)
+        else:
+            lower = f'{lowerWall * scaleFactor:.{precision}f}'
+            upper = f'{upperWall * scaleFactor:.{precision}f}'
         string = f'\
 harmonicWalls {{                           \n\
     colvars           {cv}                 \n\
-    lowerWalls        {lowerWall * scaleFactor:.1f}      \n\
-    upperWalls        {upperWall * scaleFactor:.1f}      \n\
-    lowerWallConstant 0.2                  \n\
-    upperWallConstant 0.2                  \n\
+    lowerWalls        {lower}      \n\
+    upperWalls        {upper}      \n\
+    lowerWallConstant {wallConstant}                  \n\
+    upperWallConstant {wallConstant}                  \n\
 }}                                         \n'
         return string
 
@@ -991,11 +1020,13 @@ harmonicWalls {{                           \n\
         else:
             distanceCV = False
         
+        forcePrecision = 1
         if unit == 'gromacs' and distanceCV:
             forceConstantScaleFactor = 418.4
             centerScaleFactor = 0.1
         elif unit == 'gromacs' and not distanceCV:
-            forceConstantScaleFactor = 4.164
+            forceConstantScaleFactor = 4.184
+            forcePrecision = 4
             centerScaleFactor = 1
         else:
             forceConstantScaleFactor = 1
@@ -1005,14 +1036,14 @@ harmonicWalls {{                           \n\
         string = f'\
 harmonic {{                          \n\
     colvars         {cv}             \n\
-    forceConstant   {constant * forceConstantScaleFactor:.1f}   \n\
+    forceConstant   {constant * forceConstantScaleFactor:.{forcePrecision}f}   \n\
     centers         {center * centerScaleFactor:.1f}     \n'
         
         if tiWindows != 0:
             string += f'\
     targetNumSteps      500000                       \n\
     targetEquilSteps    100000                       \n\
-    targetForceConstant {targetForceConstant * forceConstantScaleFactor:.1f}        \n\
+    targetForceConstant {targetForceConstant * forceConstantScaleFactor:.{forcePrecision}f}        \n\
     targetForceExponent 4                            \n'
 
             schedule = ''

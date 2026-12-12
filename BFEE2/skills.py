@@ -61,59 +61,66 @@ class AISkillExecutor:
 
         return payload
 
-    def _set_ligand_flexibility(self, ligand_type: str):
+    def _require_advanced_settings(self):
+        if self.parent.preTreatmentMainTabs.currentWidget() == self.parent.GromacsTab:
+            raise ValueError("Presets and advanced overrides are unavailable on the Gromacs files tab")
+
+    def _set_ligand_flexibility(self, ligand_type: str, alchemical=False):
         ligand_type = ligand_type.strip().lower()
         if ligand_type not in ["flexible", "rigid"]:
             raise ValueError('ligand_type must be "flexible" or "rigid"')
 
-        enabled = ligand_type == "flexible"
-        self.parent.geometricAdvancedSettings.considerRMSDCVCheckbox.setChecked(enabled)
-        self.parent.alchemicalAdvancedSettings.considerRMSDCVCheckbox.setChecked(
-            enabled
-        )
+        if alchemical:
+            settings = self.parent.alchemicalAdvancedSettings
+            settings.LDDMCheckbox.setChecked(False)
+        else:
+            settings = self.parent.geometricAdvancedSettings
+        settings.considerRMSDCVCheckbox.setChecked(ligand_type == "flexible")
 
     def _skill_protein_protein_geometric(self, args: dict):
+        self._require_advanced_settings()
         self.parent.selectMDEngineCombobox.setCurrentText("NAMD")
         self.parent.selectStrategyCombobox.setCurrentText("Geometrical")
         self.parent.geometricAdvancedSettings.stratificationRLineEdit.setText("5")
-        self.parent.geometricAdvancedSettings.useCUDASOAIntegrator.setChecked(False)
+        if self.parent.geometricAdvancedSettings.useCUDASOAIntegrator.isEnabled():
+            self.parent.geometricAdvancedSettings.useCUDASOAIntegrator.setChecked(False)
         self.parent.geometricAdvancedSettings.considerRMSDCVCheckbox.setChecked(False)
-        self.parent.alchemicalAdvancedSettings.considerRMSDCVCheckbox.setChecked(False)
         self.parent.geometricAdvancedSettings.useGaWTMCheckbox.setChecked(True)
 
     def _skill_protein_ligand_geometric(self, args: dict):
+        self._require_advanced_settings()
         ligand_type = str(args.get("ligand_type", "flexible"))
         self._set_ligand_flexibility(ligand_type)
 
         self.parent.selectMDEngineCombobox.setCurrentText("NAMD")
         self.parent.selectStrategyCombobox.setCurrentText("Geometrical")
-        self.parent.geometricAdvancedSettings.stratificationRMSDBoundLineEdit.setText(
-            "3"
-        )
-        self.parent.geometricAdvancedSettings.stratificationRMSDUnboundLineEdit.setText(
-            "3"
-        )
+        geo = self.parent.geometricAdvancedSettings
+        if geo.stratificationRMSDBoundLineEdit.isEnabled():
+            geo.stratificationRMSDBoundLineEdit.setText("3")
+            geo.stratificationRMSDUnboundLineEdit.setText("3")
         self.parent.geometricAdvancedSettings.stratificationRLineEdit.setText("5")
-        self.parent.geometricAdvancedSettings.useCUDASOAIntegrator.setChecked(True)
-        self.parent.geometricAdvancedSettings.useGaWTMCheckbox.setChecked(False)
+        geo.useGaWTMCheckbox.setChecked(False)
+        geo.useCUDASOAIntegrator.setChecked(True)
 
     def _skill_protein_ligand_alchemical(self, args: dict):
+        self._require_advanced_settings()
         ligand_type = str(args.get("ligand_type", "flexible"))
-        self._set_ligand_flexibility(ligand_type)
+        self._set_ligand_flexibility(ligand_type, alchemical=True)
 
         self.parent.selectMDEngineCombobox.setCurrentText("NAMD")
         self.parent.selectStrategyCombobox.setCurrentText("Alchemical")
         self.parent.alchemicalAdvancedSettings.boundLigandLineEdit.setText("200")
         self.parent.alchemicalAdvancedSettings.boundRestraintsLineEdit.setText("200")
         self.parent.alchemicalAdvancedSettings.unboundLigandLineEdit.setText("100")
-        self.parent.alchemicalAdvancedSettings.unboundRestraintsLineEdit.setText("100")
+        if self.parent.alchemicalAdvancedSettings.unboundRestraintsLineEdit.isEnabled():
+            self.parent.alchemicalAdvancedSettings.unboundRestraintsLineEdit.setText("100")
         self.parent.alchemicalAdvancedSettings.doubleWideCheckbox.setChecked(True)
         self.parent.alchemicalAdvancedSettings.useCUDASOAIntegrator.setChecked(True)
         self.parent.alchemicalAdvancedSettings.reEqCheckbox.setChecked(True)
-        self.parent.alchemicalAdvancedSettings.LDDMCheckbox.setChecked(False)
         self.parent.alchemicalAdvancedSettings.useWTMLambdaABFCheckbox.setChecked(False)
 
     def _skill_protein_ligand_lddm(self, args: dict):
+        self._require_advanced_settings()
         self.parent.selectMDEngineCombobox.setCurrentText("NAMD")
         self.parent.selectStrategyCombobox.setCurrentText("Alchemical")
         self.parent.alchemicalAdvancedSettings.pinDownProCheckbox.setChecked(True)
@@ -122,8 +129,6 @@ class AISkillExecutor:
         self.parent.alchemicalAdvancedSettings.boundLigandLineEdit.setText("200")
         self.parent.alchemicalAdvancedSettings.unboundLigandLineEdit.setText("100")
         self.parent.alchemicalAdvancedSettings.timestepLineEdit.setText("2.0")
-        self.parent.geometricAdvancedSettings.considerRMSDCVCheckbox.setChecked(False)
-        self.parent.alchemicalAdvancedSettings.considerRMSDCVCheckbox.setChecked(False)
 
     def _skill_set_common_fields(self, args: dict):
         if "select_protein" in args:
@@ -160,6 +165,10 @@ class AISkillExecutor:
                 normalized[key] = self._coerce_bool(value, key)
             elif key == "membrane_protein":
                 normalized[key] = self._coerce_bool(value, key)
+            elif key == "select_membrane":
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError('select_membrane requires a selection')
+                normalized[key] = value.strip()
             elif key == "opls_mixing_rule":
                 normalized[key] = self._coerce_bool(value, key)
             elif key == "timestep":
@@ -184,10 +193,12 @@ class AISkillExecutor:
             else:
                 raise ValueError(f"Unsupported override key: {key}")
 
+        geo = self.parent.geometricAdvancedSettings
+        alc = self.parent.alchemicalAdvancedSettings
         conflicts = []
-        if normalized.get("use_gawtm") is True and normalized.get("use_cudasoa") is True:
+        if normalized.get("use_gawtm", geo.useGaWTMCheckbox.isChecked()) and normalized.get("use_cudasoa") is True:
             conflicts.append("use_gawtm=true conflicts with use_cudasoa=true")
-        if normalized.get("use_lddm") is True:
+        if normalized.get("use_lddm", alc.LDDMCheckbox.isChecked()):
             if normalized.get("consider_rmsd_cv") is True:
                 conflicts.append("use_lddm=true conflicts with consider_rmsd_cv=true")
             if normalized.get("use_wtm_lambda_abf") is True:
@@ -207,74 +218,69 @@ class AISkillExecutor:
         return normalized
 
     def _skill_apply_overrides(self, args: dict):
+        self._require_advanced_settings()
         normalized = self._parse_override_args(args)
-
-        handlers = {
-            "consider_rmsd_cv": lambda v: [
-                self.parent.geometricAdvancedSettings.considerRMSDCVCheckbox.setChecked(v),
-                self.parent.alchemicalAdvancedSettings.considerRMSDCVCheckbox.setChecked(v),
-            ],
-            "use_gawtm": lambda v: (
-                self.parent.geometricAdvancedSettings.useGaWTMCheckbox.setChecked(v)
-            ),
-            "use_cudasoa": lambda v: [
-                self.parent.geometricAdvancedSettings.useCUDASOAIntegrator.setChecked(v),
-                self.parent.alchemicalAdvancedSettings.useCUDASOAIntegrator.setChecked(v),
-            ],
-            "pin_down_protein": lambda v: [
-                self.parent.geometricAdvancedSettings.pinDownProCheckbox.setChecked(v),
-                self.parent.alchemicalAdvancedSettings.pinDownProCheckbox.setChecked(v),
-            ],
-            "use_quaternion_cv": lambda v: [
-                self.parent.geometricAdvancedSettings.useOldCvCheckbox.setChecked(v),
-                self.parent.alchemicalAdvancedSettings.useOldCvCheckbox.setChecked(v),
-            ],
-            "reflecting_boundary": lambda v: (
-                self.parent.geometricAdvancedSettings.reflectingBoundaryCheckbox.setChecked(v)
-            ),
-            "double_wide": lambda v: (
-                self.parent.alchemicalAdvancedSettings.doubleWideCheckbox.setChecked(v)
-            ),
-            "re_equilibration": lambda v: (
-                self.parent.alchemicalAdvancedSettings.reEqCheckbox.setChecked(v)
-            ),
-            "use_wtm_lambda_abf": lambda v: (
-                self.parent.alchemicalAdvancedSettings.useWTMLambdaABFCheckbox.setChecked(v)
-            ),
-            "use_lddm": lambda v: (
-                self.parent.alchemicalAdvancedSettings.LDDMCheckbox.setChecked(v)
-            ),
-            "membrane_protein": lambda v: [
-                self.parent.geometricAdvancedSettings.memProCheckbox.setChecked(v),
-                self.parent.alchemicalAdvancedSettings.memProCheckbox.setChecked(v),
-            ],
-            "opls_mixing_rule": lambda v: [
-                self.parent.geometricAdvancedSettings.OPLSMixingRuleCheckbox.setChecked(v),
-                self.parent.alchemicalAdvancedSettings.OPLSMixingRuleCheckbox.setChecked(v),
-            ],
-            "timestep": lambda v: [
-                self.parent.geometricAdvancedSettings.timestepLineEdit.setText(v),
-                self.parent.alchemicalAdvancedSettings.timestepLineEdit.setText(v),
-            ],
-            "parallel_runs": lambda v: (
-                self.parent.geometricAdvancedSettings.parallelRunsLineEdit.setText(v)
-            ),
-            "neutralize_ligand_only": lambda v: [
-                self.parent.geometricAdvancedSettings.neutralizeLigOnlyCombobox.setCurrentText(
-                    v
-                ),
-                self.parent.alchemicalAdvancedSettings.neutralizeLigOnlyCombobox.setCurrentText(
-                    v
-                ),
-            ],
-            "force_field": lambda v: [
-                self.parent.forceFieldCombobox.setCurrentText(v),
-                self.parent._changeFFButtonState(),
-            ],
+        geo = self.parent.geometricAdvancedSettings
+        alc = self.parent.alchemicalAdvancedSettings
+        # Mode switches run first: Qt toggled slots enforce their defaults and
+        # enable/disable dependent widgets before explicit values are applied.
+        controls = {
+            "force_field": (self.parent.forceFieldCombobox,),
+            "use_gawtm": (geo.useGaWTMCheckbox,),
+            "use_lddm": (alc.LDDMCheckbox,),
+            "consider_rmsd_cv": (geo.considerRMSDCVCheckbox, alc.considerRMSDCVCheckbox),
+            "use_cudasoa": (geo.useCUDASOAIntegrator, alc.useCUDASOAIntegrator),
+            "pin_down_protein": (geo.pinDownProCheckbox, alc.pinDownProCheckbox),
+            "use_quaternion_cv": (geo.useOldCvCheckbox, alc.useOldCvCheckbox),
+            "reflecting_boundary": (geo.reflectingBoundaryCheckbox,),
+            "double_wide": (alc.doubleWideCheckbox,),
+            "re_equilibration": (alc.reEqCheckbox,),
+            "use_wtm_lambda_abf": (alc.useWTMLambdaABFCheckbox,),
+            "membrane_protein": (geo.memProCheckbox, alc.memProCheckbox),
+            "opls_mixing_rule": (geo.OPLSMixingRuleCheckbox, alc.OPLSMixingRuleCheckbox),
+            "timestep": (geo.timestepLineEdit, alc.timestepLineEdit),
+            "parallel_runs": (geo.parallelRunsLineEdit,),
+            "neutralize_ligand_only": (geo.neutralizeLigOnlyCombobox, alc.neutralizeLigOnlyCombobox),
+            "select_membrane": (geo.membraneSelectionLineEdit,),
         }
-
+        unlocking = []
+        targetFF = normalized.get('force_field', self.parent.forceFieldCombobox.currentText())
+        if 'neutralize_ligand_only' in normalized:
+            if targetFF == 'Amber':
+                raise ValueError('neutralize_ligand_only is disabled for Amber')
+            if normalized.get('force_field') == 'CHARMM':
+                unlocking.append(geo.neutralizeLigOnlyCombobox)
+        if 'select_membrane' in normalized:
+            if (targetFF != 'Amber' or not normalized.get('membrane_protein', geo.memProCheckbox.isChecked())
+                    or not normalized.get('consider_rmsd_cv', geo.considerRMSDCVCheckbox.isChecked())):
+                raise ValueError('select_membrane requires Amber, membrane_protein and consider_rmsd_cv')
+            unlocking.append(geo.membraneSelectionLineEdit)
+        if geo.useGaWTMCheckbox.isChecked() and normalized.get("use_gawtm") is False:
+            unlocking.append(geo.useCUDASOAIntegrator)
+        if alc.LDDMCheckbox.isChecked() and normalized.get("use_lddm") is False:
+            unlocking.extend((alc.considerRMSDCVCheckbox, alc.doubleWideCheckbox,
+                              alc.reEqCheckbox, alc.useWTMLambdaABFCheckbox))
         for key, value in normalized.items():
-            handlers[key](value)
+            for widget in controls[key]:
+                if not widget.isEnabled() and widget not in unlocking:
+                    if not isinstance(value, bool) or widget.isChecked() != value:
+                        raise ValueError(f"{key} is disabled")
+
+        for key, widgets in controls.items():
+            if key not in normalized:
+                continue
+            value = normalized[key]
+            for widget in widgets:
+                if not widget.isEnabled():
+                    continue
+                if isinstance(value, bool):
+                    widget.setChecked(value)
+                elif key in ("force_field", "neutralize_ligand_only"):
+                    widget.setCurrentText(value)
+                else:
+                    widget.setText(value)
+            if key == "force_field":
+                self.parent._changeFFButtonState()
 
     def _get_skill_dispatch(self):
         return {

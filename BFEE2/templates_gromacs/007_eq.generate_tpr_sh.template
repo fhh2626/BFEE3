@@ -1,11 +1,8 @@
 #!/bin/sh
+set -e
 
 # define the binary of gromacs
-if which gmx_mpi &> /dev/null; then
-    GMX_BIN=$(which gmx_mpi)
-else which gmx &> /dev/null;
-    GMX_BIN=$(which gmx)
-fi
+GMX_BIN=$(command -v gmx_mpi || command -v gmx) || exit 1
 echo "Will use the gromacs executable binary at $GMX_BIN"
 
 # input (.gro, .top and .mdp) and output (.tpr)
@@ -18,13 +15,13 @@ TOP_FILE=$TOP_FILE_TEMPLATE
 
 # enlarge the pbc box
 echo "Enlarge the box to $NEW_BOX_X_TEMPLATE $NEW_BOX_Y_TEMPLATE $NEW_BOX_Z_TEMPLATE"
-$GMX_BIN editconf -f $GRO_FILE -box $NEW_BOX_X_TEMPLATE $NEW_BOX_Y_TEMPLATE $NEW_BOX_Z_TEMPLATE -o $BOX_MODIFIED_GRO_TEMPLATE
+"$GMX_BIN" editconf -f "$GRO_FILE" -box $NEW_BOX_X_TEMPLATE $NEW_BOX_Y_TEMPLATE $NEW_BOX_Z_TEMPLATE -o $BOX_MODIFIED_GRO_TEMPLATE
 # add more solvents to the new box
 NEW_TOP_FILE=$MODIFIED_TOP_TEMPLATE
 NEW_GRO_FILE=$MODIFIED_GRO_TEMPLATE
-cp -f $TOP_FILE $NEW_TOP_FILE
+cp -f "$TOP_FILE" "$NEW_TOP_FILE"
 echo "Add more solvent molecules to fill the box..."
-$GMX_BIN solvate -cp $BOX_MODIFIED_GRO_TEMPLATE -cs solvent.gro -p $NEW_TOP_FILE -box $NEW_BOX_X_TEMPLATE $NEW_BOX_Y_TEMPLATE $NEW_BOX_Z_TEMPLATE -o $NEW_GRO_FILE
+"$GMX_BIN" solvate -cp $BOX_MODIFIED_GRO_TEMPLATE -cs solvent.gro -p "$NEW_TOP_FILE" -box $NEW_BOX_X_TEMPLATE $NEW_BOX_Y_TEMPLATE $NEW_BOX_Z_TEMPLATE -o "$NEW_GRO_FILE"
 
 # generate the tpr file for minimization
 OUTPUT_BASENAME=$(basename "$(pwd)")
@@ -32,12 +29,22 @@ MIN_MDP_FILE=$MIN_MDP_FILE_TEMPLATE
 MIN_TPR_FILE="$OUTPUT_BASENAME.min.tpr"
 NEW_MIN_MDP_FILE="$OUTPUT_BASENAME.min.new.mdp"
 echo "Making gromacs tpr file ($MIN_TPR_FILE) for minimization..."
-$GMX_BIN grompp -f $MIN_MDP_FILE -c $NEW_GRO_FILE -p $NEW_TOP_FILE -o $MIN_TPR_FILE -po $NEW_MIN_MDP_FILE
+"$GMX_BIN" grompp -f "$MIN_MDP_FILE" -c "$NEW_GRO_FILE" -p "$NEW_TOP_FILE" -o "$MIN_TPR_FILE" -po "$NEW_MIN_MDP_FILE"
 
 # run minimization
 mkdir -p output_minimization
 DEFAULT_OUTPUT_FILENAME="output_minimization/$OUTPUT_BASENAME.min.out"
-$GMX_BIN mdrun -s $MIN_TPR_FILE -deffnm $DEFAULT_OUTPUT_FILENAME
+"$GMX_BIN" mdrun -s "$MIN_TPR_FILE" -deffnm "$DEFAULT_OUTPUT_FILENAME"
+
+# Set the restraint centers before grompp reads the Colvars configuration.
+COLVARS=$COLVARS_INPUT_TEMPLATE
+awk -v update=1 -f ./find_min_max.awk \
+    ../$BASENAME_002/output/$BASENAME_002.out.abf1.czar.pmf \
+    ../$BASENAME_003/output/$BASENAME_003.out.abf1.czar.pmf \
+    ../$BASENAME_004/output/$BASENAME_004.out.abf1.czar.pmf \
+    ../$BASENAME_005/output/$BASENAME_005.out.abf1.czar.pmf \
+    ../$BASENAME_006/output/$BASENAME_006.out.abf1.czar.pmf \
+    "$COLVARS" > "$COLVARS.tmp" && mv "$COLVARS.tmp" "$COLVARS" || exit 1
 
 # generate the tpr file
 OUTPUT_BASENAME=$(basename "$(pwd)")
@@ -45,20 +52,11 @@ TPR_FILE="$OUTPUT_BASENAME.eq.tpr"
 NEW_MDP_FILE="$OUTPUT_BASENAME.mdp"
 NEW_GRO_FILE="$DEFAULT_OUTPUT_FILENAME.gro"
 echo "Making gromacs tpr file ($TPR_FILE)..."
-$GMX_BIN grompp -f $MDP_FILE -c $NEW_GRO_FILE -p $NEW_TOP_FILE -o $TPR_FILE -po $NEW_MDP_FILE
-
-# modify the colvars input file using the PMF minima in previous stages
-ARGMIN_002=$(awk -f ./find_min_max.awk ../$BASENAME_002/output/$BASENAME_002.out.abf1.czar.pmf)
-ARGMIN_003=$(awk -f ./find_min_max.awk ../$BASENAME_003/output/$BASENAME_003.out.abf1.czar.pmf)
-ARGMIN_004=$(awk -f ./find_min_max.awk ../$BASENAME_004/output/$BASENAME_004.out.abf1.czar.pmf)
-ARGMIN_005=$(awk -f ./find_min_max.awk ../$BASENAME_005/output/$BASENAME_005.out.abf1.czar.pmf)
-ARGMIN_006=$(awk -f ./find_min_max.awk ../$BASENAME_006/output/$BASENAME_006.out.abf1.czar.pmf)
-sed -i.orig "s/002_pmf_argmin/$ARGMIN_002/g; s/003_pmf_argmin/$ARGMIN_003/g; s/004_pmf_argmin/$ARGMIN_004/g; s/005_pmf_argmin/$ARGMIN_005/g; s/006_pmf_argmin/$ARGMIN_006/g" $COLVARS_INPUT_TEMPLATE
-rm -f $COLVARS_INPUT_TEMPLATE.orig
+"$GMX_BIN" grompp -f "$MDP_FILE" -c "$NEW_GRO_FILE" -p "$NEW_TOP_FILE" -o "$TPR_FILE" -po "$NEW_MDP_FILE"
 
 # run the PMF calculation
 mkdir -p output
 DEFAULT_OUTPUT_FILENAME="output/${OUTPUT_BASENAME}_eq.out"
 # $GMX_BIN mdrun -ntmpi 1 -ntomp 4 -nb gpu -pme gpu -gpu_id 0 -s $TPR_FILE -deffnm $DEFAULT_OUTPUT_FILENAME -colvars colvar.dat
 echo "You can now run gromacs by the following example:"
-echo "$GMX_BIN mdrun -ntmpi 1 -ntomp 4 -nb gpu -pme gpu -gpu_id 0 -s $TPR_FILE -deffnm $DEFAULT_OUTPUT_FILENAME"
+echo "\"$GMX_BIN\" mdrun -ntmpi 1 -ntomp 4 -nb gpu -pme gpu -gpu_id 0 -s \"$TPR_FILE\" -deffnm \"$DEFAULT_OUTPUT_FILENAME\""

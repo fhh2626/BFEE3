@@ -1,32 +1,22 @@
 # the GUI of new BFEE
 
-import html
 import os
 import pathlib
-import re
 import shutil
 import sys
 import webbrowser
 
 import numpy as np
-import requests
-
-# use appdirs to manage persistent configuration
-from appdirs import user_config_dir
 from PySide6 import QtCore
 from PySide6.QtGui import (
     QAction,
     QActionGroup,
-    QColor,
     QFont,
     QIcon,
-    QPalette,
-    QTextCursor,
 )
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
-    QCheckBox,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -39,7 +29,6 @@ from PySide6.QtWidgets import (
     QListWidget,
     QMainWindow,
     QMessageBox,
-    QProgressDialog,
     QPushButton,
     QRadioButton,
     QSpacerItem,
@@ -55,9 +44,14 @@ import BFEE2.inputGenerator as inputGenerator
 import BFEE2.postTreatment as postTreatment
 import BFEE2.templates_gromacs.BFEEGromacs as BFEEGromacs
 from BFEE2.commonTools import commonSlots, fileParser, ploter
-from BFEE2.skills import AISkillExecutor
-from BFEE2.templates_readme import rags
 from BFEE2.third_party import py_bar
+from BFEE2.ui import _ICON_PATH
+
+# Keep the original BFEE2.gui imports available to existing callers.
+from BFEE2.ui.aiAssistant import AIAssistantDialog, _request_completion
+from BFEE2.ui.alchemicalSettings import alchemicalAdvancedSettings
+from BFEE2.ui.geometricSettings import geometricAdvancedSettings
+from BFEE2.ui.mainSettings import mainSettings, __DEFAULT_OPENROUTER_BASE_URL__
 
 try:
     import importlib.resources as pkg_resources
@@ -71,1089 +65,6 @@ from BFEE2 import doc
 __PROGRAM_NAME__ = f"BFEEstimator v{BFEE2.version.__VERSION__}"
 __NAMD_VERSION__ = f"v{BFEE2.version.__NAMD_VERSION__}"
 __GMX_VERSION__ = f"{BFEE2.version.__GMX_VERSION__}"
-__DEFAULT_OPENROUTER_BASE_URL__ = "https://openrouter.ai/api/v1"
-_ICON_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "icon", "icon.png")
-
-
-class mainSettings(QWidget):
-    """settings in the menubar
-    set pathes of third-party softwares (VMD, gmx and tleap)
-    """
-
-    def __init__(self):
-        super().__init__()
-        self.config_dir = user_config_dir("BFEE2", "chinfo")
-        # test if config directory exists
-        if not os.path.exists(self.config_dir):
-            # create it if not exists
-            os.makedirs(self.config_dir)
-        self._initUI()
-        self._initSingalsSlots()
-        self.setWindowTitle("Settings")
-        self.setWindowTitle("Settings")
-        self.setWindowIcon(QIcon(_ICON_PATH))
-        self.currentTheme = "dark"  # Default theme
-        self._readConfig()
-        # self.setGeometry(0,0,0,0)
-        # self.show()
-
-    def _initUI(self):
-        """settings GUI"""
-
-        self.mainLayout = QVBoxLayout()
-
-        # third party softward
-        self.thirdPartySoftware = QGroupBox("Third party software:")
-        self.thirdPartySoftwareGridLayout = QGridLayout()
-
-        # vmd
-        self.vmdLabel = QLabel("VMD:")
-        self.vmdLineEdit = QLineEdit()
-        self.vmdButton = QPushButton("Browse")
-        self.thirdPartySoftwareGridLayout.addWidget(self.vmdLabel, 0, 0)
-        self.thirdPartySoftwareGridLayout.addWidget(self.vmdLineEdit, 0, 1)
-        self.thirdPartySoftwareGridLayout.addWidget(self.vmdButton, 0, 2)
-
-        # online AI assistant
-        self.onlineAIService = QGroupBox("Online OpenAI-Compatible AI Service:")
-        self.onlineAIServiceGridLayout = QGridLayout()
-
-        # OpenAI-compatible API
-        self.openAICompatibleAPIAddressLabel = QLabel(
-            "API Address:"
-        )
-        self.openAICompatibleAPIAddressLineEdit = QLineEdit(
-            __DEFAULT_OPENROUTER_BASE_URL__
-        )
-        self.openAICompatibleKeyLabel = QLabel("API Key:")
-        self.openAICompatibleKeyLineEdit = QLineEdit("")
-        self.openAICompatibleModelLabel = QLabel("Model:")
-        self.openAICompatibleModelLineEdit = QLineEdit("")
-        self.openAICompatibleReasoningEffortLabel = QLabel("Reasoning Effort:")
-        self.openAICompatibleReasoningEffortComboBox = QComboBox()
-        self.openAICompatibleReasoningEffortComboBox.addItems(
-            ["low", "medium", "high"]
-        )
-        self.openAICompatibleReasoningEffortComboBox.setCurrentText("medium")
-        self.openAICompatibleTemperatureLabel = QLabel("Temperature:")
-        self.openAICompatibleTemperatureLineEdit = QLineEdit("")
-        self.openAICompatibleTopPLabel = QLabel("Top P:")
-        self.openAICompatibleTopPLineEdit = QLineEdit("")
-        self.onlineAIServiceGridLayout.addWidget(
-            self.openAICompatibleAPIAddressLabel, 0, 0
-        )
-        self.onlineAIServiceGridLayout.addWidget(
-            self.openAICompatibleAPIAddressLineEdit, 0, 1
-        )
-        self.onlineAIServiceGridLayout.addWidget(self.openAICompatibleKeyLabel, 1, 0)
-        self.onlineAIServiceGridLayout.addWidget(
-            self.openAICompatibleKeyLineEdit, 1, 1
-        )
-        self.onlineAIServiceGridLayout.addWidget(
-            self.openAICompatibleModelLabel, 2, 0
-        )
-        self.onlineAIServiceGridLayout.addWidget(
-            self.openAICompatibleModelLineEdit, 2, 1
-        )
-        self.onlineAIServiceGridLayout.addWidget(
-            self.openAICompatibleReasoningEffortLabel, 3, 0
-        )
-        self.onlineAIServiceGridLayout.addWidget(
-            self.openAICompatibleReasoningEffortComboBox, 3, 1
-        )
-        self.onlineAIServiceGridLayout.addWidget(
-            self.openAICompatibleTemperatureLabel, 4, 0
-        )
-        self.onlineAIServiceGridLayout.addWidget(
-            self.openAICompatibleTemperatureLineEdit, 4, 1
-        )
-        self.onlineAIServiceGridLayout.addWidget(
-            self.openAICompatibleTopPLabel, 5, 0
-        )
-        self.onlineAIServiceGridLayout.addWidget(
-            self.openAICompatibleTopPLineEdit, 5, 1
-        )
-
-        # OK and Cancel
-        self.settingsButtonLayout = QHBoxLayout()
-        self.settingsOKButton = QPushButton("OK")
-        self.settingsButtonLayout.addWidget(QSplitter())
-        self.settingsButtonLayout.addWidget(self.settingsOKButton)
-
-        self.thirdPartySoftware.setLayout(self.thirdPartySoftwareGridLayout)
-        self.onlineAIService.setLayout(self.onlineAIServiceGridLayout)
-
-        self.mainLayout.addWidget(self.thirdPartySoftware)
-        self.mainLayout.addWidget(self.onlineAIService)
-        self.mainLayout.addLayout(self.settingsButtonLayout)
-        self.setLayout(self.mainLayout)
-
-    def _initSingalsSlots(self):
-        """initialize singals and slots"""
-        self.vmdButton.clicked.connect(
-            commonSlots.openFileDialog("exe", self.vmdLineEdit)
-        )
-        # self.gromacsButton.clicked.connect(commonSlots.openFileDialog('exe', self.gromacsLineEdit))
-        # self.tleapButton.clicked.connect(commonSlots.openFileDialog('exe', self.tleapLineEdit))
-        self.settingsOKButton.clicked.connect(self._OKSlot())
-
-    def _readConfig(self):
-        """read the config saving paths for third-party softwares"""
-        if not os.path.exists(f"{self.config_dir}/3rdSoft.ini"):
-            return
-
-        with open(f"{self.config_dir}/3rdSoft.ini", "r") as cFile:
-            lines = [line.strip() for line in cFile.readlines()]
-
-        if not lines:
-            return
-
-        self.vmdLineEdit.setText(lines[0])
-
-        if len(lines) >= 8:
-            self.openAICompatibleAPIAddressLineEdit.setText(lines[1])
-            self.openAICompatibleKeyLineEdit.setText(lines[2])
-            self.openAICompatibleModelLineEdit.setText(lines[3])
-            if lines[4] in ("low", "medium", "high"):
-                self.openAICompatibleReasoningEffortComboBox.setCurrentText(lines[4])
-            self.openAICompatibleTemperatureLineEdit.setText(lines[5])
-            self.openAICompatibleTopPLineEdit.setText(lines[6])
-            saved_theme = lines[7]
-        elif len(lines) >= 7:
-            # Previous OpenAI-compatible config without reasoning effort.
-            self.openAICompatibleAPIAddressLineEdit.setText(lines[1])
-            self.openAICompatibleKeyLineEdit.setText(lines[2])
-            self.openAICompatibleModelLineEdit.setText(lines[3])
-            self.openAICompatibleTemperatureLineEdit.setText(lines[4])
-            self.openAICompatibleTopPLineEdit.setText(lines[5])
-            saved_theme = lines[6]
-        else:
-            # Legacy OpenRouter-only config: VMD, key, model, temperature, top_p, theme.
-            if len(lines) > 1:
-                self.openAICompatibleAPIAddressLineEdit.setText(
-                    __DEFAULT_OPENROUTER_BASE_URL__
-                )
-                self.openAICompatibleKeyLineEdit.setText(lines[1])
-            if len(lines) > 2:
-                self.openAICompatibleModelLineEdit.setText(lines[2])
-            if len(lines) > 3:
-                self.openAICompatibleTemperatureLineEdit.setText(lines[3])
-            if len(lines) > 4:
-                self.openAICompatibleTopPLineEdit.setText(lines[4])
-            saved_theme = lines[5] if len(lines) > 5 else ""
-
-        # Read theme
-        if saved_theme:
-            self.currentTheme = saved_theme
-
-    def _writeConfig(self):
-        """write the config saving paths for third-party softwares"""
-
-        with open(f"{self.config_dir}/3rdSoft.ini", "w") as cFile:
-            cFile.write(self.vmdLineEdit.text() + "\n")
-            cFile.write(self.openAICompatibleAPIAddressLineEdit.text() + "\n")
-            cFile.write(self.openAICompatibleKeyLineEdit.text() + "\n")
-            cFile.write(self.openAICompatibleModelLineEdit.text() + "\n")
-            cFile.write(
-                self.openAICompatibleReasoningEffortComboBox.currentText() + "\n"
-            )
-            cFile.write(self.openAICompatibleTemperatureLineEdit.text() + "\n")
-            cFile.write(self.openAICompatibleTopPLineEdit.text() + "\n")
-            cFile.write(self.currentTheme + "\n")
-
-    def _OKSlot(self):
-        """the slot corresponding the OK button"""
-
-        def f():
-            self._writeConfig()
-            self.close()
-
-        return f
-
-
-class geometricAdvancedSettings(QWidget):
-    """advanced settings for the geometrical route
-    set pulling direction, non-standard solvent
-    and number of stratification windows
-    """
-
-    def __init__(self):
-        super().__init__()
-        self._initUI()
-        self._initSingalsSlots()
-        self.setWindowTitle("Advanced settings for the geometrical route")
-        self.setWindowIcon(QIcon(_ICON_PATH))
-        self.setGeometry(0, 0, 0, 0)
-        # self.show()
-
-    def _initUI(self):
-        """initialize UI for the geometrical advanced settings"""
-
-        self.mainLayout = QVBoxLayout()
-
-        # user-defined pulling direction
-        self.userDefinedDirection = QGroupBox("User-defined separation direction")
-        self.userDefinedDirectionLayout = QHBoxLayout()
-
-        self.userDefinedDirectionLabel = QLabel("Reference:")
-        self.userDefinedDirectionLineEdit = QLineEdit()
-        self.userDefinedDirectionLayout.addWidget(self.userDefinedDirectionLabel)
-        self.userDefinedDirectionLayout.addWidget(self.userDefinedDirectionLineEdit)
-
-        self.userDefinedDirection.setLayout(self.userDefinedDirectionLayout)
-
-        # non-standard solvent
-        self.nonStandardSolvent = QGroupBox("User-provided large box")
-        self.nonStandardSolventLayout = QGridLayout()
-
-        self.nonStandardSolventPsfLabel = QLabel("psf/parm file:")
-        self.nonStandardSolventPsfLineEdit = QLineEdit()
-        self.nonStandardSolventPsfButton = QPushButton("Browse")
-        self.nonStandardSolventPdbLabel = QLabel("pdb/rst7 file:")
-        self.nonStandardSolventPdbLineEdit = QLineEdit()
-        self.nonStandardSolventPdbButton = QPushButton("Browse")
-        self.nonStandardSolventLayout.addWidget(self.nonStandardSolventPsfLabel, 0, 0)
-        self.nonStandardSolventLayout.addWidget(
-            self.nonStandardSolventPsfLineEdit, 0, 1
-        )
-        self.nonStandardSolventLayout.addWidget(self.nonStandardSolventPsfButton, 0, 2)
-        self.nonStandardSolventLayout.addWidget(self.nonStandardSolventPdbLabel, 1, 0)
-        self.nonStandardSolventLayout.addWidget(
-            self.nonStandardSolventPdbLineEdit, 1, 1
-        )
-        self.nonStandardSolventLayout.addWidget(self.nonStandardSolventPdbButton, 1, 2)
-
-        self.nonStandardSolvent.setLayout(self.nonStandardSolventLayout)
-
-        # stratification
-        self.stratification = QGroupBox("Stratification (number of strata)")
-        self.stratificationLayout = QGridLayout()
-
-        self.stratificationRMSDBoundLabel = QLabel("RMSD(Bound):")
-        self.stratificationRMSDBoundLineEdit = QLineEdit("3")
-        self.stratificationTheta = QLabel("Theta:")
-        self.stratificationThetaLineEdit = QLineEdit("1")
-        self.stratificationPhiLabel = QLabel("Phi:")
-        self.stratificationPhiLineEdit = QLineEdit("1")
-        self.stratificationPsiLabel = QLabel("Psi:")
-        self.stratificationPsiLineEdit = QLineEdit("1")
-        self.stratificationthetaLabel = QLabel("theta:")
-        self.stratificationthetaLineEdit = QLineEdit("1")
-        self.stratificationphiLabel = QLabel("phi:")
-        self.stratificationphiLineEdit = QLineEdit("1")
-        self.stratificationRLabel = QLabel("r:")
-        self.stratificationRLineEdit = QLineEdit("5")
-        self.stratificationRMSDUnboundLabel = QLabel("RMSD(Unbound):")
-        self.stratificationRMSDUnboundLineEdit = QLineEdit("3")
-
-        self.stratificationLayout.addWidget(self.stratificationRMSDBoundLabel, 0, 0)
-        self.stratificationLayout.addWidget(self.stratificationRMSDBoundLineEdit, 0, 1)
-        self.stratificationLayout.addWidget(self.stratificationTheta, 0, 2)
-        self.stratificationLayout.addWidget(self.stratificationThetaLineEdit, 0, 3)
-        self.stratificationLayout.addWidget(self.stratificationPhiLabel, 0, 4)
-        self.stratificationLayout.addWidget(self.stratificationPhiLineEdit, 0, 5)
-        self.stratificationLayout.addWidget(self.stratificationPsiLabel, 0, 6)
-        self.stratificationLayout.addWidget(self.stratificationPsiLineEdit, 0, 7)
-        self.stratificationLayout.addWidget(self.stratificationthetaLabel, 1, 0)
-        self.stratificationLayout.addWidget(self.stratificationthetaLineEdit, 1, 1)
-        self.stratificationLayout.addWidget(self.stratificationphiLabel, 1, 2)
-        self.stratificationLayout.addWidget(self.stratificationphiLineEdit, 1, 3)
-        self.stratificationLayout.addWidget(self.stratificationRLabel, 1, 4)
-        self.stratificationLayout.addWidget(self.stratificationRLineEdit, 1, 5)
-        self.stratificationLayout.addWidget(self.stratificationRMSDUnboundLabel, 1, 6)
-        self.stratificationLayout.addWidget(
-            self.stratificationRMSDUnboundLineEdit, 1, 7
-        )
-
-        self.stratification.setLayout(self.stratificationLayout)
-
-        # compatibility
-        self.compatibility = QGroupBox("Compatibility")
-        self.compatibilityLayout = QGridLayout()
-
-        self.pinDownProCheckbox = QCheckBox("Pinning down the protein")
-        self.pinDownProCheckbox.setChecked(True)
-
-        self.useOldCvCheckbox = QCheckBox("Use quaternion-based CVs")
-        self.useOldCvCheckbox.setChecked(False)
-
-        self.reflectingBoundaryCheckbox = QCheckBox("Use reflecting boundary")
-        self.reflectingBoundaryCheckbox.setChecked(True)
-
-        self.useCUDASOAIntegrator = QCheckBox("Use CUDASOA integrator")
-        self.useCUDASOAIntegrator.setChecked(True)
-
-        self.compatibilityLayout.addWidget(self.pinDownProCheckbox, 0, 0)
-        self.compatibilityLayout.addWidget(self.useOldCvCheckbox, 0, 1)
-        self.compatibilityLayout.addWidget(self.reflectingBoundaryCheckbox, 1, 0)
-        self.compatibilityLayout.addWidget(self.useCUDASOAIntegrator, 1, 1)
-        self.compatibility.setLayout(self.compatibilityLayout)
-
-        # force field settings
-        self.FFSettings = QGroupBox("Force field settings")
-        self.FFSettingsLayout = QHBoxLayout()
-
-        self.OPLSMixingRuleCheckbox = QCheckBox("OPLS mixing rules")
-        self.OPLSMixingRuleCheckbox.setChecked(False)
-
-        self.timestepLayout = QHBoxLayout()
-        self.timestepLabel = QLabel("    Timestep:")
-        self.timestepLineEdit = QLineEdit("2.0")
-        self.timestepLayout.addWidget(self.timestepLabel)
-        self.timestepLayout.addWidget(self.timestepLineEdit)
-
-        self.FFSettingsLayout.addWidget(self.OPLSMixingRuleCheckbox)
-        self.FFSettingsLayout.addLayout(self.timestepLayout)
-        self.FFSettings.setLayout(self.FFSettingsLayout)
-
-        # strategy settings
-        self.strategy = QGroupBox("Strategy settings")
-        self.strategyLayout = QHBoxLayout()
-
-        self.considerRMSDCVCheckbox = QCheckBox(
-            "Take into account RMSD CV (flexible ligand)"
-        )
-        self.considerRMSDCVCheckbox.setChecked(True)
-
-        self.useGaWTMCheckbox = QCheckBox("Use GaWTM-eABF")
-        self.useGaWTMCheckbox.setChecked(False)
-
-        self.strategyLayout.addWidget(self.considerRMSDCVCheckbox)
-        self.strategyLayout.addWidget(self.useGaWTMCheckbox)
-        self.strategy.setLayout(self.strategyLayout)
-
-        # membrane protein
-        self.modeling = QGroupBox("Modeling (avaiable for CHARMM FF)")
-        self.modelingLayout = QVBoxLayout()
-
-        self.memProCheckbox = QCheckBox("Membrane protein")
-        self.memProCheckbox.setChecked(False)
-
-        self.neutralizeLigOnlyLayout = QHBoxLayout()
-        self.neutralizeLigOnlyLabel = QLabel("Auto-neutralize ligand-only system by:")
-        self.neutralizeLigOnlyCombobox = QComboBox()
-        self.neutralizeLigOnlyCombobox.addItem("NaCl")
-        self.neutralizeLigOnlyCombobox.addItem("KCl")
-        self.neutralizeLigOnlyCombobox.addItem("CaCl2")
-        self.neutralizeLigOnlyCombobox.addItem("None")
-        self.neutralizeLigOnlyLayout.addWidget(self.neutralizeLigOnlyLabel)
-        self.neutralizeLigOnlyLayout.addWidget(self.neutralizeLigOnlyCombobox)
-
-        self.modelingLayout.addWidget(self.memProCheckbox)
-        self.modelingLayout.addLayout(self.neutralizeLigOnlyLayout)
-        self.modeling.setLayout(self.modelingLayout)
-
-        # parallel runs for error estimation
-        self.parallelRuns = QGroupBox("Parallel runs")
-        self.parallelRunsLayout = QHBoxLayout()
-
-        self.parallelRunsLabel = QLabel("Number of parallel runs: ")
-        self.parallelRunsLineEdit = QLineEdit("1")
-
-        self.parallelRunsLayout.addWidget(self.parallelRunsLabel)
-        self.parallelRunsLayout.addWidget(self.parallelRunsLineEdit)
-        self.parallelRuns.setLayout(self.parallelRunsLayout)
-
-        self.geometricAdvancedSettingsButtonLayout = QHBoxLayout()
-        self.geometricAdvancedSettingsOKButton = QPushButton("OK")
-        # self.geometricAdvancedSettingsCancelButton = QPushButton('Cancel')
-        self.geometricAdvancedSettingsButtonLayout.addWidget(QSplitter())
-        self.geometricAdvancedSettingsButtonLayout.addWidget(
-            self.geometricAdvancedSettingsOKButton
-        )
-        # self.geometricAdvancedSettingsButtonLayout.addWidget(self.geometricAdvancedSettingsCancelButton)
-
-        self.mainLayout.addWidget(self.userDefinedDirection)
-        self.mainLayout.addWidget(self.nonStandardSolvent)
-        self.mainLayout.addWidget(self.stratification)
-        self.mainLayout.addWidget(self.compatibility)
-        self.mainLayout.addWidget(self.FFSettings)
-        self.mainLayout.addWidget(self.strategy)
-        self.mainLayout.addWidget(self.modeling)
-        self.mainLayout.addWidget(self.parallelRuns)
-        self.mainLayout.addLayout(self.geometricAdvancedSettingsButtonLayout)
-        self.setLayout(self.mainLayout)
-
-    # below are slow functions
-    def _toggleGaWTMBox(self, checked):
-        """when enable GaWTM, restraint simulations and considering RMSD are not needed, and
-        re-equilbration and double-wide simulations are necessary.
-        """
-
-        if checked:
-            self.useCUDASOAIntegrator.setEnabled(False)
-            self.useCUDASOAIntegrator.setChecked(False)
-        else:
-            self.useCUDASOAIntegrator.setEnabled(True)
-            self.useCUDASOAIntegrator.setChecked(True)
-
-    def _toggleRMSDLineEdits(self, checked):
-        """Enable or disable RMSD(Bound) and RMSD(Unbound) LineEdits based on checkbox state."""
-        self.stratificationRMSDBoundLineEdit.setEnabled(checked)
-        self.stratificationRMSDUnboundLineEdit.setEnabled(checked)
-
-    def _initSingalsSlots(self):
-        """initialize (connect) signial and slots for geometrical advanced settings"""
-
-        self.nonStandardSolventPsfButton.clicked.connect(
-            commonSlots.openFileDialog(
-                "psf/parm/top", self.nonStandardSolventPsfLineEdit
-            )
-        )
-        self.nonStandardSolventPdbButton.clicked.connect(
-            commonSlots.openFileDialog("pdb/gro", self.nonStandardSolventPdbLineEdit)
-        )
-        self.geometricAdvancedSettingsOKButton.clicked.connect(self.close)
-        self.useGaWTMCheckbox.toggled.connect(self._toggleGaWTMBox)
-        self.considerRMSDCVCheckbox.toggled.connect(self._toggleRMSDLineEdits)
-
-
-class alchemicalAdvancedSettings(QWidget):
-    """advanced settings for the alchemical route
-    set the number of stratification windows
-    """
-
-    def __init__(self):
-        super().__init__()
-        self._initUI()
-        self._initSingalsSlots()
-        self.setWindowTitle("Advanced settings for the alchemical route")
-        self.setWindowIcon(QIcon(_ICON_PATH))
-        self.setGeometry(0, 0, 0, 0)
-        # self.show()
-
-    def _initUI(self):
-        """initialize UI for the alchemical advanced settings"""
-
-        self.mainLayout = QVBoxLayout()
-
-        # stratification windows
-        self.stratification = QGroupBox("Stratification (number of strata)")
-        self.stratificationLayout = QGridLayout()
-
-        self.boundLigandLabel = QLabel("Ligand/Bound state:")
-        self.boundLigandLineEdit = QLineEdit("200")
-        self.unboundLigandLabel = QLabel("Ligand/Unbound state:")
-        self.unboundLigandLineEdit = QLineEdit("100")
-        self.boundRestraintsLabel = QLabel("Restraints/Bound state:")
-        self.boundRestraintsLineEdit = QLineEdit("200")
-        self.unboundRestraintsLabel = QLabel("Restraints/Unbound state:")
-        self.unboundRestraintsLineEdit = QLineEdit("100")
-
-        self.stratificationLayout.addWidget(self.boundLigandLabel, 0, 0)
-        self.stratificationLayout.addWidget(self.boundLigandLineEdit, 0, 1)
-        self.stratificationLayout.addWidget(self.unboundLigandLabel, 0, 2)
-        self.stratificationLayout.addWidget(self.unboundLigandLineEdit, 0, 3)
-        self.stratificationLayout.addWidget(self.boundRestraintsLabel, 1, 0)
-        self.stratificationLayout.addWidget(self.boundRestraintsLineEdit, 1, 1)
-        self.stratificationLayout.addWidget(self.unboundRestraintsLabel, 1, 2)
-        self.stratificationLayout.addWidget(self.unboundRestraintsLineEdit, 1, 3)
-
-        self.stratification.setLayout(self.stratificationLayout)
-
-        # double-wide simulation
-        self.doubleWide = QGroupBox("Double-wide sampling simulation")
-        self.doubleWideLayout = QGridLayout()
-
-        self.doubleWideCheckbox = QCheckBox(
-            "Generate input files for double-wide sampling"
-        )
-        self.doubleWideCheckbox.setChecked(True)
-        self.doubleWideLayout.addWidget(self.doubleWideCheckbox)
-        self.doubleWide.setLayout(self.doubleWideLayout)
-
-        # minimize before sampling in each window
-        self.minBeforeSample = QGroupBox("Minimization before sampling")
-        self.minBeforeSampleLayout = QVBoxLayout()
-
-        self.minBeforeSampleCheckbox = QCheckBox(
-            "Minimize before sampling in each window"
-        )
-        self.minBeforeSampleCheckbox.setChecked(False)
-        self.minBeforeSampleLayout.addWidget(self.minBeforeSampleCheckbox)
-        self.minBeforeSample.setLayout(self.minBeforeSampleLayout)
-
-        # compatibility
-        self.compatibility = QGroupBox("Compatibility")
-        self.compatibilityLayout = QGridLayout()
-
-        self.pinDownProCheckbox = QCheckBox("Pinning down the protein")
-        self.pinDownProCheckbox.setChecked(True)
-
-        self.useOldCvCheckbox = QCheckBox("Use quaternion-based CVs")
-        self.useOldCvCheckbox.setChecked(False)
-
-        self.useCUDASOAIntegrator = QCheckBox("Use CUDASOA integrator")
-        self.useCUDASOAIntegrator.setChecked(True)
-
-        self.compatibilityLayout.addWidget(self.pinDownProCheckbox, 0, 0)
-        self.compatibilityLayout.addWidget(self.useOldCvCheckbox, 0, 1)
-        self.compatibilityLayout.addWidget(self.useCUDASOAIntegrator, 1, 0)
-        self.compatibility.setLayout(self.compatibilityLayout)
-
-        # force field settings
-        self.FFSettings = QGroupBox("Force field settings")
-        self.FFSettingsLayout = QHBoxLayout()
-
-        self.OPLSMixingRuleCheckbox = QCheckBox("OPLS mixing rules")
-        self.OPLSMixingRuleCheckbox.setChecked(False)
-
-        self.timestepLayout = QHBoxLayout()
-        self.timestepLabel = QLabel("    Timestep:")
-        self.timestepLineEdit = QLineEdit("2.0")
-        self.timestepLayout.addWidget(self.timestepLabel)
-        self.timestepLayout.addWidget(self.timestepLineEdit)
-
-        self.FFSettingsLayout.addWidget(self.OPLSMixingRuleCheckbox)
-        self.FFSettingsLayout.addLayout(self.timestepLayout)
-        self.FFSettings.setLayout(self.FFSettingsLayout)
-
-        # strategy settings
-        self.strategy = QGroupBox("Strategy settings")
-        self.strategyLayout = QGridLayout()
-
-        self.considerRMSDCVCheckbox = QCheckBox(
-            "Take into account RMSD CV (flexible ligand)"
-        )
-        self.considerRMSDCVCheckbox.setChecked(True)
-
-        self.reEqCheckbox = QCheckBox("Re-equilibration after histogram")
-        self.reEqCheckbox.setChecked(True)
-
-        self.LDDMCheckbox = QCheckBox("Use LDDM strategy")
-        self.LDDMCheckbox.setChecked(False)
-
-        self.useWTMLambdaABFCheckbox = QCheckBox("Use WTM-lambdaABF")
-        self.useWTMLambdaABFCheckbox.setChecked(False)
-
-        self.strategyLayout.addWidget(self.considerRMSDCVCheckbox, 0, 0)
-        self.strategyLayout.addWidget(self.reEqCheckbox, 0, 1)
-        self.strategyLayout.addWidget(self.LDDMCheckbox, 1, 0)
-        self.strategyLayout.addWidget(self.useWTMLambdaABFCheckbox, 1, 1)
-        self.strategy.setLayout(self.strategyLayout)
-
-        # membrane protein
-        self.modeling = QGroupBox("Modeling (avaiable for CHARMM FF)")
-        self.modelingLayout = QVBoxLayout()
-
-        self.memProCheckbox = QCheckBox("Membrane protein")
-        self.memProCheckbox.setChecked(False)
-
-        self.neutralizeLigOnlyLayout = QHBoxLayout()
-        self.neutralizeLigOnlyLabel = QLabel("Auto-neutralize ligand-only system by:")
-        self.neutralizeLigOnlyCombobox = QComboBox()
-        self.neutralizeLigOnlyCombobox.addItem("NaCl")
-        self.neutralizeLigOnlyCombobox.addItem("KCl")
-        self.neutralizeLigOnlyCombobox.addItem("CaCl2")
-        self.neutralizeLigOnlyCombobox.addItem("None")
-        self.neutralizeLigOnlyLayout.addWidget(self.neutralizeLigOnlyLabel)
-        self.neutralizeLigOnlyLayout.addWidget(self.neutralizeLigOnlyCombobox)
-
-        self.modelingLayout.addWidget(self.memProCheckbox)
-        self.modelingLayout.addLayout(self.neutralizeLigOnlyLayout)
-        self.modeling.setLayout(self.modelingLayout)
-
-        self.alchemicalAdvancedSettingsButtonLayout = QHBoxLayout()
-        self.alchemicalAdvancedSettingsOKButton = QPushButton("OK")
-        # self.alchemicalAdvancedSettingsCancelButton = QPushButton('Cancel')
-        self.alchemicalAdvancedSettingsButtonLayout.addWidget(QSplitter())
-        self.alchemicalAdvancedSettingsButtonLayout.addWidget(
-            self.alchemicalAdvancedSettingsOKButton
-        )
-        # self.alchemicalAdvancedSettingsButtonLayout.addWidget(self.alchemicalAdvancedSettingsCancelButton)
-
-        self.mainLayout.addWidget(self.stratification)
-        self.mainLayout.addWidget(self.doubleWide)
-        self.mainLayout.addWidget(self.compatibility)
-        self.mainLayout.addWidget(self.FFSettings)
-        self.mainLayout.addWidget(self.strategy)
-        self.mainLayout.addWidget(self.minBeforeSample)
-        self.mainLayout.addWidget(self.modeling)
-        self.mainLayout.addLayout(self.alchemicalAdvancedSettingsButtonLayout)
-        self.setLayout(self.mainLayout)
-
-    # below are slow functions
-    def _toggleLDDMBox(self, checked):
-        """when enable LDDM, restraint simulations and considering RMSD are not needed, and
-        re-equilbration and double-wide simulations are necessary.
-        """
-
-        if checked:
-            self.boundRestraintsLineEdit.setEnabled(False)
-            self.unboundRestraintsLineEdit.setEnabled(False)
-            self.considerRMSDCVCheckbox.setChecked(False)
-            self.considerRMSDCVCheckbox.setEnabled(False)
-            self.reEqCheckbox.setChecked(True)
-            self.reEqCheckbox.setEnabled(False)
-            self.doubleWideCheckbox.setChecked(True)
-            self.doubleWideCheckbox.setEnabled(False)
-            self.minBeforeSampleCheckbox.setChecked(False)
-            self.minBeforeSampleCheckbox.setEnabled(False)
-            self.useWTMLambdaABFCheckbox.setChecked(False)
-            self.useWTMLambdaABFCheckbox.setEnabled(False)
-        else:
-            self.boundRestraintsLineEdit.setEnabled(True)
-            self.unboundRestraintsLineEdit.setEnabled(True)
-            self.considerRMSDCVCheckbox.setEnabled(True)
-            self.reEqCheckbox.setEnabled(True)
-            self.doubleWideCheckbox.setEnabled(True)
-            self.minBeforeSampleCheckbox.setEnabled(True)
-            self.useWTMLambdaABFCheckbox.setEnabled(True)
-
-    def _toggleRMSDLineEdit(self, checked):
-        """Enable or disable Restraints/Unbound State LineEdit based on RMSD CV checkbox state."""
-        self.unboundRestraintsLineEdit.setEnabled(checked)
-
-    def _initSingalsSlots(self):
-        """initialize (connect) signals and slots for the alchemical advanced settings"""
-
-        self.LDDMCheckbox.toggled.connect(self._toggleLDDMBox)
-        self.considerRMSDCVCheckbox.toggled.connect(self._toggleRMSDLineEdit)
-        self.alchemicalAdvancedSettingsOKButton.clicked.connect(self.close)
-
-
-class AIAssistantDialog(QWidget):
-    """AI Assistant dialog for interactive help with OpenAI-compatible API"""
-
-    THEME_COLORS = {
-        "dark": {
-            "surface": "#1e1e1e",
-            "panel": "#2b2b2b",
-            "border": "#555555",
-            "text": "#f0f0f0",
-            "accent": "#409EFF",
-        },
-        "light": {
-            "surface": "#ffffff",
-            "panel": "#f5f5f7",
-            "border": "#d2d2d7",
-            "text": "#1d1d1f",
-            "accent": "#0071e3",
-        },
-        "ocean": {
-            "surface": "#1e293b",
-            "panel": "#0f172a",
-            "border": "#334155",
-            "text": "#f1f5f9",
-            "accent": "#22d3ee",
-        },
-        "forest": {
-            "surface": "#21252b",
-            "panel": "#282c34",
-            "border": "#3e4451",
-            "text": "#abb2bf",
-            "accent": "#98c379",
-        },
-        "candy": {
-            "surface": "#2c2c2c",
-            "panel": "#212121",
-            "border": "#424242",
-            "text": "#ffffff",
-            "accent": "#ff007a",
-        },
-    }
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.parent = parent
-        self.skillExecutor = AISkillExecutor(self)
-        self._hasShownWelcomeMessage = False
-        self._themeName = self._resolveThemeName()
-        self._conversationEntries = []
-        self._initUI()
-        self._initSignalsSlots()
-        self.setWindowTitle("AI Assistant")
-        self.setGeometry(100, 100, 800, 600)
-        self.setWindowFlags(self.windowFlags() | QtCore.Qt.Dialog | QtCore.Qt.Tool)
-        self.messageHistory = ""
-
-    def showEvent(self, event):
-        """Display a welcome message the first time the dialog is opened."""
-        super().showEvent(event)
-        if not self._hasShownWelcomeMessage:
-            self._appendConversationText(
-                "AI: I am the BFEE3 AI assistant. I can explain the algorithms in BFEE3 and where they are best applied, help you configure options for generating input files, and describe what each option does."
-            )
-            self._hasShownWelcomeMessage = True
-
-    def _initUI(self):
-        """Initialize the UI for AI Assistant dialog"""
-
-        self.mainLayout = QVBoxLayout()
-
-        # Conversation display area
-        self.conversationDisplay = QTextBrowser()
-        self.conversationDisplay.setOpenExternalLinks(True)
-        self.conversationDisplay.document().setDocumentMargin(8)
-        self.applyTheme(self._themeName)
-
-        # Input area
-        self.inputLayout = QHBoxLayout()
-        self.inputLineEdit = QLineEdit()
-        self.inputLineEdit.setPlaceholderText("Type your message here...")
-        self.sendButton = QPushButton("Send")
-
-        self.inputLayout.addWidget(self.inputLineEdit)
-        self.inputLayout.addWidget(self.sendButton)
-
-        # Clear conversation button
-        self.clearButton = QPushButton("Clear Conversation")
-
-        # Layout assembly
-        self.mainLayout.addWidget(
-            QLabel("AI Assistant - Ask about and automate BFEE settings:")
-        )
-        self.mainLayout.addWidget(self.conversationDisplay)
-        self.mainLayout.addLayout(self.inputLayout)
-        self.mainLayout.addWidget(self.clearButton)
-
-        self.setLayout(self.mainLayout)
-
-    def _initSignalsSlots(self):
-        """Initialize signals and slots"""
-        self.sendButton.clicked.connect(self._sendMessage)
-        self.inputLineEdit.returnPressed.connect(self._sendMessage)
-        self.clearButton.clicked.connect(self._clearMessageHistory)
-
-    def _sendMessage(self):
-        """Send message to OpenAI-compatible API and display response"""
-
-        user_message = self.inputLineEdit.text().strip()
-        if not user_message:
-            return
-
-        # Add user message to display
-        self._appendConversationText(f"You: {user_message}")
-        self.messageHistory += f"You: {user_message}\n"
-        self.inputLineEdit.clear()
-
-        # Get API settings from parent's mainSettings
-        if self.parent:
-            api_base_url = (
-                self.parent.mainSettings.openAICompatibleAPIAddressLineEdit.text()
-                .strip()
-            )
-            api_key = (
-                self.parent.mainSettings.openAICompatibleKeyLineEdit.text().strip()
-            )
-            model = (
-                self.parent.mainSettings.openAICompatibleModelLineEdit.text().strip()
-            )
-            reasoning_effort = (
-                self.parent.mainSettings.openAICompatibleReasoningEffortComboBox
-                .currentText()
-            )
-            # optional parameters
-            temperature_text = (
-                self.parent.mainSettings.openAICompatibleTemperatureLineEdit.text()
-                .strip()
-            )
-            top_p_text = (
-                self.parent.mainSettings.openAICompatibleTopPLineEdit.text().strip()
-            )
-        else:
-            self._appendConversationText("AI: Error - Cannot access API settings")
-            self.messageHistory += f"AI: Error - Cannot access API settings\n"
-            return
-
-        if not api_base_url or not api_key or not model:
-            settings_message = (
-                "AI: Please configure OpenAI-compatible API address, key, "
-                "and model in Settings first"
-            )
-            self._appendConversationText(settings_message)
-            self.messageHistory += f"{settings_message}\n"
-            return
-
-        if not api_base_url.lower().startswith(("http://", "https://")):
-            self._appendConversationText(
-                "AI: Please configure a valid OpenAI-compatible API address in Settings"
-            )
-            self.messageHistory += (
-                f"AI: Please configure a valid OpenAI-compatible API address in Settings\n"
-            )
-            return
-
-        # Show a modal waiting dialog in front of the AI window
-        wait_dlg = QProgressDialog("Receiving server response...", None, 0, 0, self)
-        wait_dlg.setWindowTitle("Please wait")
-        wait_dlg.setCancelButton(None)  # non-interactive
-        wait_dlg.setWindowModality(QtCore.Qt.WindowModal)  # block AI window
-        wait_dlg.setAutoClose(False)
-        wait_dlg.setAutoReset(False)
-        wait_dlg.setMinimumDuration(0)
-
-        # Remove close/help buttons
-        wait_dlg.setWindowFlag(QtCore.Qt.WindowCloseButtonHint, False)
-        wait_dlg.setWindowFlag(QtCore.Qt.WindowContextHelpButtonHint, False)
-        wait_dlg.show()
-        QApplication.processEvents()
-
-        # Prepare API request
-        try:
-            headers = {
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            }
-
-            data = {
-                "model": model,
-                "messages": [
-                    {"role": "system", "content": rags.systemPrompt},
-                    {"role": "user", "content": self.messageHistory},
-                ],
-                "reasoning_effort": reasoning_effort,
-            }
-            if temperature_text:
-                try:
-                    data["temperature"] = float(temperature_text)
-                except ValueError:
-                    pass
-            if top_p_text:
-                try:
-                    data["top_p"] = float(top_p_text)
-                except ValueError:
-                    pass
-
-            response = requests.post(
-                f"{api_base_url.rstrip('/')}/chat/completions",
-                headers=headers,
-                json=data,
-                timeout=30,
-            )
-
-            if response.status_code == 200:
-                result = response.json()
-                ai_response = result["choices"][0]["message"]["content"]
-                self._appendConversationText(f"AI: {ai_response}")
-                self.messageHistory += f"AI: {ai_response}\n"
-                self.skillExecutor.execute(ai_response)
-            else:
-                self._appendConversationText(
-                    f"AI: Error - API request failed: {response.status_code}"
-                )
-                self.messageHistory += (
-                    f"AI: Error - API request failed: {response.status_code}\n"
-                )
-
-        except Exception as e:
-            self._appendConversationText(f"AI: Error - {str(e)}")
-            self.messageHistory += f"AI: Error - {str(e)}\n"
-        finally:
-            wait_dlg.close()
-
-    def _appendConversationText(self, text: str):
-        """Append a chat message using a bubble-style layout."""
-        self._conversationEntries.append(text)
-        self._insertConversationText(text)
-
-    def _insertConversationText(self, text: str):
-        """Render one message entry in the conversation area."""
-        message_type, speaker, content = self._classifyConversationText(text)
-        bubble_html = self._buildConversationBubble(
-            message_type, speaker, self._formatConversationBody(content)
-        )
-
-        cursor = self.conversationDisplay.textCursor()
-        cursor.movePosition(QTextCursor.End)
-        cursor.insertHtml(bubble_html)
-        cursor.insertBlock()
-        self.conversationDisplay.setTextCursor(cursor)
-
-        scrollbar = self.conversationDisplay.verticalScrollBar()
-        scrollbar.setValue(scrollbar.maximum())
-
-    def _resolveThemeName(self):
-        """Return the currently selected app theme."""
-        if self.parent and hasattr(self.parent, "mainSettings"):
-            return self.parent.mainSettings.currentTheme
-        return "system"
-
-    def applyTheme(self, theme_name=None):
-        """Apply the current app theme to the conversation display."""
-        self._themeName = theme_name or self._resolveThemeName()
-        colors = self._getConversationThemeColors()
-        self.conversationDisplay.setStyleSheet(
-            f"""
-            QTextBrowser {{
-                background-color: {self._colorToCss(colors["surface"])};
-                color: {self._colorToCss(colors["text"])};
-                border: 1px solid {self._colorToCss(colors["border"])};
-                border-radius: 10px;
-                padding: 6px;
-            }}
-            QTextBrowser a {{
-                color: {self._colorToCss(colors["accent"])};
-            }}
-            """
-        )
-        self._rerenderConversation()
-
-    def _rerenderConversation(self):
-        """Rebuild all bubbles so existing messages follow the current theme."""
-        if not hasattr(self, "conversationDisplay"):
-            return
-        scrollbar = self.conversationDisplay.verticalScrollBar()
-        keep_at_bottom = scrollbar.value() >= max(0, scrollbar.maximum() - 4)
-        self.conversationDisplay.clear()
-        for text in self._conversationEntries:
-            self._insertConversationText(text)
-        if keep_at_bottom:
-            scrollbar.setValue(scrollbar.maximum())
-
-    def _getConversationThemeColors(self):
-        """Get the base colors for the chat UI."""
-        theme_colors = self.THEME_COLORS.get(self._themeName)
-        if theme_colors:
-            return {name: QColor(value) for name, value in theme_colors.items()}
-
-        palette = self.conversationDisplay.palette()
-        return {
-            "surface": palette.color(QPalette.Base),
-            "panel": palette.color(QPalette.Window),
-            "border": palette.color(QPalette.Mid),
-            "text": palette.color(QPalette.Text),
-            "accent": palette.color(QPalette.Highlight),
-        }
-
-    def _buildBubbleStyles(self):
-        """Derive bubble colors from the active theme."""
-        colors = self._getConversationThemeColors()
-
-        user_background = self._blendColors(colors["panel"], colors["accent"], 0.82)
-        user_text = self._idealForeground(user_background)
-        ai_background = self._blendColors(colors["surface"], colors["panel"], 0.45)
-        exec_background = self._blendColors(colors["surface"], colors["accent"], 0.14)
-
-        return {
-            "user": {
-                "align": "right",
-                "width": "78%",
-                "background": self._colorToCss(user_background),
-                "border": self._colorToCss(
-                    self._blendColors(colors["border"], colors["accent"], 0.72)
-                ),
-                "text": self._colorToCss(user_text),
-                "label": self._colorToCss(
-                    self._blendColors(user_text, user_background, 0.28)
-                ),
-            },
-            "ai": {
-                "align": "left",
-                "width": "78%",
-                "background": self._colorToCss(ai_background),
-                "border": self._colorToCss(
-                    self._blendColors(colors["border"], colors["surface"], 0.22)
-                ),
-                "text": self._colorToCss(colors["text"]),
-                "label": self._colorToCss(
-                    self._blendColors(colors["text"], ai_background, 0.34)
-                ),
-            },
-            "exec": {
-                "align": "center",
-                "width": "62%",
-                "background": self._colorToCss(exec_background),
-                "border": self._colorToCss(
-                    self._blendColors(colors["border"], colors["accent"], 0.26)
-                ),
-                "text": self._colorToCss(colors["text"]),
-                "label": self._colorToCss(
-                    self._blendColors(colors["text"], exec_background, 0.34)
-                ),
-            },
-        }
-
-    def _blendColors(self, base: QColor, overlay: QColor, alpha: float):
-        """Blend two colors and return a new QColor."""
-        alpha = max(0.0, min(alpha, 1.0))
-        return QColor(
-            round(base.red() * (1.0 - alpha) + overlay.red() * alpha),
-            round(base.green() * (1.0 - alpha) + overlay.green() * alpha),
-            round(base.blue() * (1.0 - alpha) + overlay.blue() * alpha),
-        )
-
-    def _idealForeground(self, background: QColor):
-        """Pick a readable foreground color for a given background."""
-        luminance = (
-            0.299 * background.red()
-            + 0.587 * background.green()
-            + 0.114 * background.blue()
-        )
-        return QColor("#111111") if luminance > 170 else QColor("#ffffff")
-
-    def _colorToCss(self, color: QColor):
-        """Convert QColor to a CSS hex string."""
-        return color.name()
-
-    def _classifyConversationText(self, text: str):
-        """Map plain text messages into display roles for chat bubbles."""
-        if text.startswith("You: "):
-            return ("user", "You", text[5:])
-        if text.startswith("AI: "):
-            return ("ai", "AI Assistant", text[4:])
-        return ("exec", "BFEE2", text)
-
-    def _formatConversationBody(self, text: str):
-        """Escape user content and turn plain URLs into clickable links."""
-        escaped_text = html.escape(text)
-        escaped_text = re.sub(
-            r"(https?://[^\s<]+)",
-            r'<a href="\1" style="color: inherit; text-decoration: underline;">\1</a>',
-            escaped_text,
-        )
-        return escaped_text.replace("\n", "<br>")
-
-    def _buildConversationBubble(self, message_type: str, speaker: str, body_html: str):
-        """Render one message bubble aligned by speaker."""
-        bubble_styles = self._buildBubbleStyles()
-        style = bubble_styles[message_type]
-
-        return f"""
-<table width="100%" cellspacing="0" cellpadding="0" style="margin: 0 0 12px 0;">
-  <tr>
-    <td align="{style["align"]}">
-      <table width="{style["width"]}" cellspacing="0" cellpadding="0"
-             style="background-color: {style["background"]};
-                    border: 1px solid {style["border"]};
-                    border-radius: 14px;">
-        <tr>
-          <td style="padding: 10px 12px;">
-            <div style="font-size: 10pt; font-weight: 600; color: {style["label"]}; margin-bottom: 4px;">
-              {html.escape(speaker)}
-            </div>
-            <div style="font-size: 10pt; line-height: 1.45; color: {style["text"]}; white-space: pre-wrap;">
-              {body_html}
-            </div>
-          </td>
-        </tr>
-      </table>
-    </td>
-  </tr>
-</table>
-"""
-
-    def _clearMessageHistory(self):
-        """Clear the message history"""
-        self.conversationDisplay.clear()
-        self._conversationEntries = []
-        self.messageHistory = ""
-
-    def _appendExecMessage(self, message: str):
-        """Append execution status message to the AI dialog."""
-        self._appendConversationText(message)
-        self.messageHistory += message + "\n"
-
-    def _execute_skill_json(self, ai_text: str):
-        """Parse and execute whitelisted skills from a JSON payload."""
-        self.skillExecutor.execute(ai_text)
-
-    def _execute_suggested_calls(self, ai_text: str):
-        """
-        Backward-compatible wrapper. The old dynamic function-call execution path
-        has been replaced by JSON skill dispatch with a strict whitelist.
-        """
-        self._execute_skill_json(ai_text)
 
 
 class mainUI(QMainWindow):
@@ -1847,17 +758,17 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
 
         # all widgets
         self.fcRMSDLabel = QLabel("RMSD:")
-        self.fcRMSDLineEdit = QLineEdit("10")
+        self.fcRMSDLineEdit = QLineEdit()
         self.fcThetaLabel = QLabel("Theta:")
-        self.fcThetaLineEdit = QLineEdit("0.1")
+        self.fcThetaLineEdit = QLineEdit()
         self.fcPhiLabel = QLabel("Phi:")
-        self.fcPhiLineEdit = QLineEdit("0.1")
+        self.fcPhiLineEdit = QLineEdit()
         self.fcPsiLabel = QLabel("Psi:")
-        self.fcPsiLineEdit = QLineEdit("0.1")
+        self.fcPsiLineEdit = QLineEdit()
         self.fcthetaLabel = QLabel("theta:")
-        self.fcthetaLineEdit = QLineEdit("0.1")
+        self.fcthetaLineEdit = QLineEdit()
         self.fcphiLabel = QLabel("phi:")
-        self.fcphiLineEdit = QLineEdit("0.1")
+        self.fcphiLineEdit = QLineEdit()
 
         self.forceConstantsLayout.addWidget(self.fcRMSDLabel, 0, 0)
         self.forceConstantsLayout.addWidget(self.fcRMSDLineEdit, 0, 1)
@@ -1881,11 +792,13 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
         self.postTemperatureLabel = QLabel("temperature:")
         self.postTemperatureLineEdit = QLineEdit("300")
         self.postRstarLabel = QLabel(" r*:")
-        self.postRstarLineEdit = QLineEdit("30")
+        self.postRstarLineEdit = QLineEdit()
         self.postPMFTypeLabel = QLabel(" PMF type:")
         self.postPMFTypeBox = QComboBox()
         self.postPMFTypeBox.addItem("NAMD")
         self.postPMFTypeBox.addItem("Gromacs")
+        self.postPMFTypeBox.currentTextChanged.connect(self._setGeometricPMFDefaults)
+        self._setGeometricPMFDefaults(self.postPMFTypeBox.currentText())
 
         self.postOtherParamsLayout.addWidget(self.postTemperatureLabel)
         self.postOtherParamsLayout.addWidget(self.postTemperatureLineEdit)
@@ -1902,6 +815,18 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
         self.geometricTabLayout.addWidget(self.forceConstants)
         self.geometricTabLayout.addWidget(self.postOtherParams)
         self.geometricTab.setLayout(self.geometricTabLayout)
+
+    def _setGeometricPMFDefaults(self, pmfType):
+        """Reset force constants and r* in the selected PMF's units."""
+        if pmfType.lower() == "gromacs":
+            rmsd, angle, rStar = "4184", "0.4184", "3"
+        else:
+            rmsd, angle, rStar = "10", "0.1", "30"
+        self.fcRMSDLineEdit.setText(rmsd)
+        for field in (self.fcThetaLineEdit, self.fcPhiLineEdit, self.fcPsiLineEdit,
+                      self.fcthetaLineEdit, self.fcphiLineEdit):
+            field.setText(angle)
+        self.postRstarLineEdit.setText(rStar)
 
     def _initAlchemicalTab(self):
         """initialize alchemical tab of post-treatment"""
@@ -2372,13 +1297,6 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
         self.plotHysteresisLayout.addLayout(self.plotHysteresisForwardLayout)
         self.plotHysteresisLayout.addLayout(self.plotHysteresisBackwardLayout)
 
-        self.isRigidLigandCheckbox = QCheckBox("Rigid ligand (ligand RMSD restraints):")
-        self.isRigidLigandCheckbox.setChecked(False)
-        self.isRigidLigandCheckbox.setEnabled(
-            False
-        )  # Disabled by default (Bidirectional fepout)
-
-        self.plotHysteresisLayout.addWidget(self.isRigidLigandCheckbox)
         self.plotHysteresisLayout.addLayout(self.plotHysteresisButtonLayout)
 
         self.plotHysteresis.setLayout(self.plotHysteresisLayout)
@@ -2414,6 +1332,11 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
     def _changeFFButtonState(self):
         """enable/disable the add and clear button of force field section"""
 
+        geo = self.geometricAdvancedSettings
+        amber = self.forceFieldCombobox.currentText() == "Amber"
+        geo.membraneSelectionLineEdit.setVisible(amber)
+        geo.neutralizeLigOnlyLabel.setEnabled(not amber)
+        geo.neutralizeLigOnlyCombobox.setEnabled(not amber)
         if self.forceFieldCombobox.currentText() == "CHARMM":
             self.forceFieldAddButton.setEnabled(True)
             self.forceFieldClearButton.setEnabled(True)
@@ -2452,7 +1375,16 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
     def _changeStrategySettingStateForOldGromacs(self):
         """enable/disable a lot of options for the old Gromacs tab"""
 
-        if self.preTreatmentMainTabs.currentWidget() == self.NAMDTab:
+        namd_inputs = self.preTreatmentMainTabs.currentWidget() == self.NAMDTab
+        for preset in (
+            self.quickGeometricProteinProteinAction,
+            self.quickGeometricProteinLigandAction,
+            self.quickAlchemicalProteinLigandAction,
+            self.quickLDDMProteinLigandAction,
+        ):
+            preset.setEnabled(namd_inputs)
+
+        if namd_inputs:
             self.selectStrategyAdvancedButton.setEnabled(True)
             self.selectMDEngineCombobox.setEnabled(True)
 
@@ -2484,7 +1416,6 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
             self.plotHysteresisForwardButton.setEnabled(True)
             self.plotHysteresisBackwardLineEdit.setEnabled(True)
             self.plotHysteresisBackwardButton.setEnabled(True)
-            self.isRigidLigandCheckbox.setEnabled(False)
         elif self.plotHysteresisRadioBidirectionalLog.isChecked():
             # Bidirectional log: both rows enabled with log labels
             self.plotHysteresisForwardLabel.setText("Forward (log):")
@@ -2493,7 +1424,6 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
             self.plotHysteresisForwardButton.setEnabled(True)
             self.plotHysteresisBackwardLineEdit.setEnabled(True)
             self.plotHysteresisBackwardButton.setEnabled(True)
-            self.isRigidLigandCheckbox.setEnabled(True)
         elif self.plotHysteresisRadioDoubleWideFepout.isChecked():
             # Double-wide fepout: only first row enabled, second row disabled
             self.plotHysteresisForwardLabel.setText("Double-wide (fepout):")
@@ -2502,7 +1432,6 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
             self.plotHysteresisForwardButton.setEnabled(True)
             self.plotHysteresisBackwardLineEdit.setEnabled(False)
             self.plotHysteresisBackwardButton.setEnabled(False)
-            self.isRigidLigandCheckbox.setEnabled(False)
 
     def _changeMergePmfTypeState(self):
         """enable/disable and update labels for merge PMF based on radio button selection"""
@@ -2651,9 +1580,12 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
         """
 
         def f():
-            QMessageBox.about(
-                self,
-                "About",
+            dialog = QDialog(self)
+            dialog.setWindowTitle("About")
+            layout = QVBoxLayout(dialog)
+            browser = QTextBrowser(dialog)
+            browser.setOpenExternalLinks(True)
+            browser.setHtml(
                 f"<center><b>{__PROGRAM_NAME__}</b></center><br>"
                 + r"""
                 Binding free energy estimator (BFEE) is a python-based software
@@ -2669,21 +1601,33 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
                 the Free Software Foundation, either version 3 of the License, or
                 (at your option) any later version.<br>
                 <b>References:</b><br>
-                When possible, please consider mentioning <b>Fu et al. Nat. Protoc. 2022, 17 (4), 1114–1141</b> when BFEE is used in your project.<br>
+                Please cite <b><a href="https://pubs.acs.org/jcisd8/article/66/22/14259/5466854/BFEE3-An-AI-Assisted-Feature-Rich-and-Streamlined">Zhou et al. J. Chem. Inf. Model. 2026, 66, 14259–14266</a></b>.<br>
+                Please also consider citing <b><a href="https://www.nature.com/articles/s41596-021-00676-1#citeas">Fu et al. Nat. Protoc. 2022, 17, 1114–1141</a></b>.<br>
                 <b>Additional references:</b><br>
                 <b>WTM-λABF:</b> Zhou et al. J. Phys. Chem. Lett. 2025, 16, 4419-4427 and Zhou et al. Acc. Chem. Res. 2026, 59, 90-102<br>
-                <b>The "LDDM" route:</b> Bian et al. Nat. Comput. Sci. 2025, 5, 621-626<br>
+                <b>Lucid DDM (LDDM):</b> Bian et al. Nat. Comput. Sci. 2025, 5, 621-626<br>
                 <b>BFEE2:</b> Fu et al. J. Chem. Inf. Model. 2021, 61, 2116-2123<br>
-                <b>BFEE2 for protein-protein binding:</b> Fu et al. J. Chem. Inf. Model. 2023, 63, 2512-2519<br>
+                <b>For protein-protein binding free-energy calculations:</b> Fu et al. J. Chem. Inf. Model. 2023, 63, 2512–2519<br>
                 <b>Alchemical and geometrical routes:</b> Gumbart et al. J. Chem. Theory Comput. 2013, 9, 794-802<br>
                 <b>WTM-eABF:</b> Fu et al. Acc. Chem. Res. 2019, 52, 3254-3264 and Fu et al. J. Phys. Chem. Lett. 2018, 9, 4738-4745<br>
                 <b>NAMD3:</b> Phillips et al. J. Chem. Phys. 2020, 153, 044130<br>
                 <b>Gromacs:</b> Abraham et al. SoftwareX 2015, 1, 19-25<br>
-                <b>Collective variables for restraints:</b> Fu et al. J. Chem. Theory Comput. 2017, 13, 5173-5178<br>
-                <b>Colvars module:</b> Fiorin et al. Mol. Phys. 2013, 111, 3345-3362<br>
+                <b>Restraints:</b> Fu et al. J. Chem. Theory Comput. 2017, 13, 5173-5178<br>
+                <b>Colvars module:</b> Fiorin et al. Mol. Phys. 2013, 111, 3345-3362 and Fiorin et al. J. Phys. Chem. B 2024, 128, 11108-11123<br>
                 <b>"Mother" of all restraint-based binding free-energy calculations:</b> Hermans et al. Isr. J. Chem. 1986, 27, 225-227<br>
-                """,
+                """
             )
+            layout.addWidget(browser)
+            buttons = QDialogButtonBox(QDialogButtonBox.Ok, dialog)
+            buttons.accepted.connect(dialog.accept)
+            layout.addWidget(buttons)
+
+            available = self.screen().availableGeometry()
+            dialog.setMaximumHeight(int(available.height() * 0.8))
+            dialog.resize(min(720, int(available.width() * 0.9)), min(640, dialog.maximumHeight()))
+            dialog.move(available.center() - dialog.rect().center())
+            dialog.exec()
+            dialog.deleteLater()
 
         return f
 
@@ -2694,9 +1638,7 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
         Inputs:
             unit (string): 'namd' or 'gromacs'"""
 
-        pTreat = postTreatment.postTreatment(
-            float(self.postTemperatureLineEdit.text()), unit, "geometric"
-        )
+        rigid = self.geometricRigidLigandRadioButton.isChecked()
 
         pmfs = [
             self.rmsdBoundLineEdit.text(),
@@ -2709,29 +1651,35 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
             self.rmsdUnboundLineEdit.text(),
         ]
 
+        if rigid:
+            pmfs[0] = pmfs[7] = ""
         try:
+            pTreat = postTreatment.postTreatment(
+                float(self.postTemperatureLineEdit.text()), unit, "geometric",
+                on_warning=lambda message: QMessageBox.warning(self, "History PMF", message),
+            )
+            rmsd_fc = 0.0 if rigid else float(self.fcRMSDLineEdit.text())
             parameters = [
-                float(self.fcRMSDLineEdit.text()),
+                rmsd_fc,
                 float(self.fcThetaLineEdit.text()),
                 float(self.fcPhiLineEdit.text()),
                 float(self.fcPsiLineEdit.text()),
                 float(self.fcthetaLineEdit.text()),
                 float(self.fcphiLineEdit.text()),
                 float(self.postRstarLineEdit.text()),
-                float(self.fcRMSDLineEdit.text()),
+                rmsd_fc,
             ]
-        except:
-            QMessageBox.warning(self, "Error", f"Force constant or r* input error!")
+        except (ValueError, ZeroDivisionError):
+            QMessageBox.warning(self, "Error", "Temperature, force constant or r* input error!")
             return
 
         # check inputs
         for index, item in enumerate(pmfs):
-            if (index != 0) and (index != 7) and (not os.path.exists(item)):
-                QMessageBox.warning(self, "Error", f"file {item} does not exist!")
+            if rigid and index in (0, 7):
+                continue
+            if not os.path.isfile(item):
+                QMessageBox.warning(self, "Error", f"Step {index + 1} PMF not found: {item}")
                 return
-            if (index == 7) and (not os.path.exists(item)):
-                # QMessageBox.warning(self, 'Warning', f'Supposing dealing with a rigid ligand!')
-                pass
 
         # Check if History PMFs mode is selected
         use_history_pmf = self.geometricHistoryPmfRadioButton.isChecked()
@@ -2740,17 +1688,12 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
         try:
             if use_history_pmf:
                 result, errors = pTreat.geometricBindingFreeEnergyHistPMF(
-                    pmfs, parameters
+                    filePathes=pmfs, parameters=parameters
                 )
             else:
-                result = pTreat.geometricBindingFreeEnergy(pmfs, parameters)
-        except postTreatment.RStarTooLargeError:
-            QMessageBox.warning(
-                self,
-                "Error",
-                f"\
-r_star cannot be larger than r_max of step 7!\n",
-            )
+                result = pTreat.geometricBindingFreeEnergy(filePathes=pmfs, parameters=parameters)
+        except postTreatment.RStarError as exc:
+            QMessageBox.warning(self, "Error", str(exc))
             return
         except Exception as e:
             print(e)
@@ -2804,6 +1747,23 @@ Standard Binding Free Energy:\n\
 ΔG(total)             = {result[9]:.2f} kcal/mol\n",
             )
 
+    @staticmethod
+    def _alchemicalPostFiles(files, rigid_ligand, bidirectional):
+        """Ignore disabled fields; validate required and supplied optional paths."""
+        files = list(files)
+        if not bidirectional:
+            files[1] = files[5] = ""
+        if rigid_ligand:
+            files[6] = files[7] = ""
+        for index, item in enumerate(files):
+            required = index in (0, 2, 4) or (index == 6 and not rigid_ligand)
+            if bidirectional and index in (1, 5):
+                required = True
+            if (required or item) and not os.path.isfile(item):
+                direction = "backward" if index % 2 else "forward"
+                raise ValueError(f"Step {index // 2 + 1} {direction} file not found: {item}")
+        return files
+
     def _showAlchemicalResults(self, unit):
         """calculate binding from the alchemical route,
             parameters in the alchemical tab will be read.
@@ -2813,9 +1773,8 @@ Standard Binding Free Energy:\n\
             unit (str): 'namd' or 'gromacs'
         """
 
-        pTreat = postTreatment.postTreatment(
-            float(self.alchemicalPostTemperatureLineEdit.text()), unit, "alchemical"
-        )
+        rigid_ligand = self.alchemicalRigidLigandRadio.isChecked()
+        bidirectional = self.alchemicalBidirectionalFEPRadio.isChecked()
 
         # alchemical outputs
         files = [
@@ -2842,7 +1801,11 @@ Standard Binding Free Energy:\n\
                 float(self.alchemicalfcRLineEdit.text()),
             ]
             temperature = float(self.alchemicalPostTemperatureLineEdit.text())
-        except:
+            pTreat = postTreatment.postTreatment(
+                temperature, unit, "alchemical",
+                on_warning=lambda message: QMessageBox.warning(self, "History PMF", message),
+            )
+        except (ValueError, ZeroDivisionError):
             QMessageBox.warning(
                 self,
                 "Error",
@@ -2856,44 +1819,15 @@ Standard Binding Free Energy:\n\
         elif self.alchemicalPostTypeBox.currentText() == "PMF":
             jobType = "pmf"
 
-        # check inputs
-        rigid_ligand = False
-        if jobType != "pmf":
-            for index, item in enumerate(
-                [
-                    self.alchemicalBackwardLineEdit1.text(),
-                    self.alchemicalBackwardLineEdit2.text(),
-                    self.alchemicalBackwardLineEdit3.text(),
-                    self.alchemicalBackwardLineEdit4.text(),
-                ]
-            ):
-                if (not os.path.exists(item)) and (index != 3):
-                    QMessageBox.warning(
-                        self,
-                        "Error",
-                        f"backward file {item} does not exist and is not empty!",
-                    )
-                    return
-
-        for index, item in enumerate(
-            [
-                self.alchemicalForwardLineEdit1.text(),
-                self.alchemicalForwardLineEdit2.text(),
-                self.alchemicalForwardLineEdit3.text(),
-                self.alchemicalForwardLineEdit4.text(),
-            ]
-        ):
-            if (not os.path.exists(item)) and (index != 3):
-                QMessageBox.warning(self, "Error", f"file {item} does not exist!")
-                return
-            elif (not os.path.exists(item)) and (index == 3):
-                # QMessageBox.warning(self, 'Warning', f'Supposing dealing with a rigid ligand!')
-                rigid_ligand = True
-
-        # calculate free energies
-        result, errors = pTreat.alchemicalBindingFreeEnergy(
-            files, parameters, temperature, jobType, rigid_ligand
-        )
+        try:
+            files = self._alchemicalPostFiles(files, rigid_ligand, bidirectional)
+            result, errors = pTreat.alchemicalBindingFreeEnergy(
+                filePathes=files, parameters=parameters, temperature=temperature,
+                jobType=jobType, rigidLigand=rigid_ligand,
+            )
+        except Exception as e:
+            QMessageBox.warning(self, "Error", f"Alchemical calculation failed: {e}")
+            return
 
         QMessageBox.about(
             self,
@@ -2919,14 +1853,10 @@ Standard Binding Free Energy:\n\
             unit (str): 'namd' or 'gromacs'
         """
 
-        pTreat = postTreatment.postTreatment(
-            float(self.LDDMPostTemperatureLineEdit.text()), unit, "LDDM"
-        )
-
-        # alchemical outputs
         try:
             temperature = float(self.LDDMPostTemperatureLineEdit.text())
-        except:
+            pTreat = postTreatment.postTreatment(temperature, unit, "LDDM")
+        except (ValueError, ZeroDivisionError):
             QMessageBox.warning(self, "Error", f"temperature input error!")
             return
         if self.LDDMPostTypeBox.currentText() == "FEP":
@@ -2961,13 +1891,13 @@ Standard Binding Free Energy:\n\
         # calculate free energies
         try:
             step1_result, step3_result = pTreat.LDDMBindingFreeEnergy(
-                self.LDDMStep1ColvarsLineEdit.text(),
-                self.LDDMStep1ColvarsTrajLineEdit.text(),
-                self.LDDMStep1FepoutLineEdit.text(),
-                int(self.LDDMStep1StepsPerWindowLineEdit.text()),
-                int(self.LDDMStep1EquilStepsPerWindowLineEdit.text()),
-                int(self.LDDMStep1WindowsLineEdit.text()) + 1,
-                self.LDDMStep3FepoutLineEdit.text(),
+                colvars_tmp_path=self.LDDMStep1ColvarsLineEdit.text(),
+                cvtrj_path=self.LDDMStep1ColvarsTrajLineEdit.text(),
+                step1_fepout_path=self.LDDMStep1FepoutLineEdit.text(),
+                steps_per_window=int(self.LDDMStep1StepsPerWindowLineEdit.text()),
+                equilbration_steps_per_window=int(self.LDDMStep1EquilStepsPerWindowLineEdit.text()),
+                num_windows=int(self.LDDMStep1WindowsLineEdit.text()) + 1,
+                step3_fepout_path=self.LDDMStep3FepoutLineEdit.text(),
                 temperature=temperature,
                 jobType=jobType,
             )
@@ -2980,6 +1910,7 @@ Standard Binding Free Energy:\n\
 LDDM result calculation failed! The error message is: \n\
 {e}\n",
             )
+            return
 
         QMessageBox.about(
             self,
@@ -3001,24 +1932,13 @@ Standard Binding Free Energy:\n\
         """
 
         def f():
-            if self.postPMFTypeBox.currentText() == "NAMD":
-                unit = "namd"
-            elif self.postPMFTypeBox.currentText() == "Gromacs":
-                unit = "gromacs"
-
-            if self.postTreatmentMainTabs.currentIndex() == 0:
-                jobType = "geometric"
-            elif self.postTreatmentMainTabs.currentIndex() == 1:
-                jobType = "alchemical"
-            elif self.postTreatmentMainTabs.currentIndex() == 2:
-                jobType = "LDDM"
-
-            if jobType == "geometric":
-                self._showGeometricResults(unit)
-            elif jobType == "alchemical":
-                self._showAlchemicalResults(unit)
-            elif jobType == "LDDM":
-                self._showLDDMResults(unit)
+            tab = self.postTreatmentMainTabs.currentIndex()
+            if tab == 0:
+                self._showGeometricResults(self.postPMFTypeBox.currentText().lower())
+            elif tab == 1:
+                self._showAlchemicalResults("namd")
+            elif tab == 2:
+                self._showLDDMResults("namd")
 
         return f
 
@@ -3030,6 +1950,17 @@ Standard Binding Free Energy:\n\
         """
 
         def f():
+            if self.preTreatmentMainTabs.currentIndex() == 0:
+                geometric = self.selectStrategyCombobox.currentText() == "Geometrical"
+                settings = self.geometricAdvancedSettings if geometric else self.alchemicalAdvancedSettings
+                try:
+                    inputGenerator.checkMembraneSupport(
+                        self.forceFieldCombobox.currentText().lower(), settings.memProCheckbox.isChecked(),
+                        'geometric' if geometric else 'alchemical')
+                except ValueError as exc:
+                    QMessageBox.warning(self, "Unsupported system", str(exc))
+                    return
+
             path = QFileDialog.getExistingDirectory(None, "Select a directory")
             # cancel
             if path == "":
@@ -3037,31 +1968,31 @@ Standard Binding Free Energy:\n\
 
             iGenerator = inputGenerator.inputGenerator()
 
-            # third-party softwares and user-provided solvation boxes
-            for item in [
-                self.mainSettings.vmdLineEdit.text(),
-                # self.mainSettings.gromacsLineEdit.text(),
-                # self.mainSettings.tleapLineEdit.text(),
-                self.geometricAdvancedSettings.nonStandardSolventPdbLineEdit.text(),
-                self.geometricAdvancedSettings.nonStandardSolventPsfLineEdit.text(),
-            ]:
-                if (not os.path.exists(item)) and item != "":
-                    QMessageBox.warning(self, "Error", f"file {item} does not exist!")
+            if self.preTreatmentMainTabs.currentIndex() == 0:
+                forceFieldType = self.forceFieldCombobox.currentText().lower()
+                geo = self.geometricAdvancedSettings
+                usesVMD = forceFieldType == "charmm" and (
+                    self.selectStrategyCombobox.currentText() == "Alchemical"
+                    or geo.considerRMSDCVCheckbox.isChecked()
+                    or not geo.nonStandardSolventPsfLineEdit.text()
+                )
+                vmdPath = self.mainSettings.vmdLineEdit.text() if forceFieldType == "charmm" else ""
+                if usesVMD and vmdPath and not os.path.isfile(vmdPath):
+                    QMessageBox.warning(self, "Error", f"file {vmdPath} does not exist!")
                     return
 
-            if self.preTreatmentMainTabs.currentIndex() == 0:
                 # force fields
                 forceFieldFiles = [
                     self.forceFieldFilesBox.item(i).text()
                     for i in range(self.forceFieldFilesBox.count())
-                ]
+                ] if forceFieldType == "charmm" else []
 
                 # NAMD files
                 for item in [
                     self.psfLineEdit.text(),
                     self.coorLineEdit.text(),
                 ] + forceFieldFiles:
-                    if not os.path.exists(item):
+                    if not os.path.isfile(item):
                         QMessageBox.warning(
                             self, "Error", f"file {item} does not exist!"
                         )
@@ -3070,55 +2001,28 @@ Standard Binding Free Energy:\n\
                 # check inputs
                 try:
                     float(self.temperatureLineEdit.text())
-                    stratification = [
-                        int(
-                            self.geometricAdvancedSettings.stratificationRMSDBoundLineEdit.text()
-                        ),
-                        int(
-                            self.geometricAdvancedSettings.stratificationThetaLineEdit.text()
-                        ),
-                        int(
-                            self.geometricAdvancedSettings.stratificationPhiLineEdit.text()
-                        ),
-                        int(
-                            self.geometricAdvancedSettings.stratificationPsiLineEdit.text()
-                        ),
-                        int(
-                            self.geometricAdvancedSettings.stratificationthetaLineEdit.text()
-                        ),
-                        int(
-                            self.geometricAdvancedSettings.stratificationphiLineEdit.text()
-                        ),
-                        int(
-                            self.geometricAdvancedSettings.stratificationRLineEdit.text()
-                        ),
-                        int(
-                            self.geometricAdvancedSettings.stratificationRMSDUnboundLineEdit.text()
-                        ),
-                    ]
-                    alchemicalStratification = [
-                        int(self.alchemicalAdvancedSettings.boundLigandLineEdit.text()),
-                        int(
-                            self.alchemicalAdvancedSettings.boundRestraintsLineEdit.text()
-                        ),
-                        int(
-                            self.alchemicalAdvancedSettings.unboundLigandLineEdit.text()
-                        ),
-                        int(
-                            self.alchemicalAdvancedSettings.unboundRestraintsLineEdit.text()
-                        ),
-                    ]
-                except:
+                    if self.selectStrategyCombobox.currentText() == "Geometrical":
+                        fields = [
+                            geo.stratificationRMSDBoundLineEdit,
+                            geo.stratificationThetaLineEdit,
+                            geo.stratificationPhiLineEdit,
+                            geo.stratificationPsiLineEdit,
+                            geo.stratificationthetaLineEdit,
+                            geo.stratificationphiLineEdit,
+                            geo.stratificationRLineEdit,
+                            geo.stratificationRMSDUnboundLineEdit,
+                        ]
+                    else:
+                        alc = self.alchemicalAdvancedSettings
+                        fields = [alc.boundLigandLineEdit, alc.boundRestraintsLineEdit,
+                                  alc.unboundLigandLineEdit, alc.unboundRestraintsLineEdit]
+                    # Retain the positional API without reading disabled fields.
+                    stratification = [int(field.text()) if field.isEnabled() else 1 for field in fields]
+                except ValueError:
                     QMessageBox.warning(
-                        self, "Error", f"Force constant or r* input error!"
+                        self, "Error", "Invalid temperature or window count."
                     )
                     return
-
-                # job type
-                if self.forceFieldCombobox.currentText() == "CHARMM":
-                    forceFieldType = "charmm"
-                elif self.forceFieldCombobox.currentText() == "Amber":
-                    forceFieldType = "amber"
 
                 # make sure there are CHARMM FF files
                 if forceFieldFiles == [] and forceFieldType == "charmm":
@@ -3141,22 +2045,20 @@ CHARMM force field files must be specified!",
 3. Gromacs patched by the latest (master branch) version of Colvars is needed.",
                         )
 
-                    # for the amber force field, files of large box must be provided
-                    if forceFieldType == "amber":
-                        if (
-                            self.geometricAdvancedSettings.nonStandardSolventPdbLineEdit.text()
-                            == ""
-                            or self.geometricAdvancedSettings.nonStandardSolventPsfLineEdit.text()
-                            == ""
-                        ):
-                            QMessageBox.warning(
-                                self,
-                                "Error",
-                                f'\
-Coordinate and topology files of large box must be \
-provided in "Advanced Settings"when using the Amber \
-force fields!',
-                            )
+                    pullingTop = geo.nonStandardSolventPsfLineEdit.text()
+                    pullingCoor = geo.nonStandardSolventPdbLineEdit.text()
+                    if forceFieldType == "amber" and not (pullingTop and pullingCoor):
+                        QMessageBox.warning(
+                            self, "Error",
+                            'Amber requires both large box files in "Advanced Settings".',
+                        )
+                        return
+                    if bool(pullingTop) != bool(pullingCoor):
+                        QMessageBox.warning(self, "Error", "Provide both large box files or leave both blank.")
+                        return
+                    for item in (pullingTop, pullingCoor):
+                        if item and not os.path.isfile(item):
+                            QMessageBox.warning(self, "Error", f"file {item} does not exist!")
                             return
 
                     if self.geometricAdvancedSettings.useGaWTMCheckbox.isChecked():
@@ -3179,35 +2081,32 @@ experimental! Please always use the latest devel version of NAMD!\n",
 
                     try:
                         iGenerator.generateNAMDGeometricFiles(
-                            path,
-                            self.psfLineEdit.text(),
-                            self.coorLineEdit.text(),
-                            forceFieldType,
-                            forceFieldFiles,
-                            float(self.temperatureLineEdit.text()),
-                            self.selectProteinLineEdit.text(),
-                            self.selectLigandLineEdit.text(),
-                            self.geometricAdvancedSettings.userDefinedDirectionLineEdit.text(),
-                            self.geometricAdvancedSettings.nonStandardSolventPsfLineEdit.text(),
-                            self.geometricAdvancedSettings.nonStandardSolventPdbLineEdit.text(),
-                            stratification,
-                            self.geometricAdvancedSettings.memProCheckbox.isChecked(),
-                            self.geometricAdvancedSettings.neutralizeLigOnlyCombobox.currentText(),
-                            self.geometricAdvancedSettings.pinDownProCheckbox.isChecked(),
-                            self.geometricAdvancedSettings.useOldCvCheckbox.isChecked(),
-                            int(
-                                self.geometricAdvancedSettings.parallelRunsLineEdit.text()
-                            ),
-                            self.mainSettings.vmdLineEdit.text(),
-                            self.geometricAdvancedSettings.reflectingBoundaryCheckbox.isChecked(),
-                            self.selectMDEngineCombobox.currentText().lower(),
-                            self.geometricAdvancedSettings.OPLSMixingRuleCheckbox.isChecked(),
-                            self.geometricAdvancedSettings.considerRMSDCVCheckbox.isChecked(),
-                            self.geometricAdvancedSettings.useGaWTMCheckbox.isChecked(),
-                            self.geometricAdvancedSettings.useCUDASOAIntegrator.isChecked(),
-                            float(
-                                self.geometricAdvancedSettings.timestepLineEdit.text()
-                            ),
+                            path=path,
+                            topFile=self.psfLineEdit.text(),
+                            coorFile=self.coorLineEdit.text(),
+                            forceFieldType=forceFieldType,
+                            forceFieldFiles=forceFieldFiles,
+                            temperature=float(self.temperatureLineEdit.text()),
+                            selectionPro=self.selectProteinLineEdit.text(),
+                            selectionLig=self.selectLigandLineEdit.text(),
+                            selectionRef=self.geometricAdvancedSettings.userDefinedDirectionLineEdit.text(),
+                            userProvidedPullingTop=pullingTop,
+                            userProvidedPullingCoor=pullingCoor,
+                            stratification=stratification,
+                            membraneProtein=self.geometricAdvancedSettings.memProCheckbox.isChecked(),
+                            neutralizeLigOnly=self.geometricAdvancedSettings.neutralizeLigOnlyCombobox.currentText(),
+                            pinDownPro=self.geometricAdvancedSettings.pinDownProCheckbox.isChecked(),
+                            useOldCv=self.geometricAdvancedSettings.useOldCvCheckbox.isChecked(),
+                            parallelRuns=int(self.geometricAdvancedSettings.parallelRunsLineEdit.text()),
+                            vmdPath=vmdPath,
+                            reflectionBoundary=self.geometricAdvancedSettings.reflectingBoundaryCheckbox.isChecked(),
+                            MDEngine=self.selectMDEngineCombobox.currentText().lower(),
+                            OPLSMixingRule=self.geometricAdvancedSettings.OPLSMixingRuleCheckbox.isChecked(),
+                            considerRMSDCV=self.geometricAdvancedSettings.considerRMSDCVCheckbox.isChecked(),
+                            GaWTM=self.geometricAdvancedSettings.useGaWTMCheckbox.isChecked(),
+                            CUDASOAIntegrator=self.geometricAdvancedSettings.useCUDASOAIntegrator.isChecked(),
+                            timestep=float(self.geometricAdvancedSettings.timestepLineEdit.text()),
+                            selectionMembrane=self.geometricAdvancedSettings.membraneSelectionLineEdit.text(),
                         )
                     except fileParser.SelectionError:
                         QMessageBox.warning(
@@ -3260,31 +2159,29 @@ Unknown error! The error message is: \n\
                 elif self.selectStrategyCombobox.currentText() == "Alchemical":
                     try:
                         iGenerator.generateNAMDAlchemicalFiles(
-                            path,
-                            self.psfLineEdit.text(),
-                            self.coorLineEdit.text(),
-                            forceFieldType,
-                            forceFieldFiles,
-                            float(self.temperatureLineEdit.text()),
-                            self.selectProteinLineEdit.text(),
-                            self.selectLigandLineEdit.text(),
-                            alchemicalStratification,
-                            self.alchemicalAdvancedSettings.doubleWideCheckbox.isChecked(),
-                            self.alchemicalAdvancedSettings.minBeforeSampleCheckbox.isChecked(),
-                            self.alchemicalAdvancedSettings.memProCheckbox.isChecked(),
-                            self.alchemicalAdvancedSettings.neutralizeLigOnlyCombobox.currentText(),
-                            self.alchemicalAdvancedSettings.pinDownProCheckbox.isChecked(),
-                            self.alchemicalAdvancedSettings.useOldCvCheckbox.isChecked(),
-                            self.mainSettings.vmdLineEdit.text(),
-                            self.alchemicalAdvancedSettings.OPLSMixingRuleCheckbox.isChecked(),
-                            self.alchemicalAdvancedSettings.considerRMSDCVCheckbox.isChecked(),
-                            self.alchemicalAdvancedSettings.useCUDASOAIntegrator.isChecked(),
-                            float(
-                                self.alchemicalAdvancedSettings.timestepLineEdit.text()
-                            ),
-                            self.alchemicalAdvancedSettings.reEqCheckbox.isChecked(),
-                            self.alchemicalAdvancedSettings.LDDMCheckbox.isChecked(),
-                            self.alchemicalAdvancedSettings.useWTMLambdaABFCheckbox.isChecked(),
+                            path=path,
+                            topFile=self.psfLineEdit.text(),
+                            coorFile=self.coorLineEdit.text(),
+                            forceFieldType=forceFieldType,
+                            forceFieldFiles=forceFieldFiles,
+                            temperature=float(self.temperatureLineEdit.text()),
+                            selectionPro=self.selectProteinLineEdit.text(),
+                            selectionLig=self.selectLigandLineEdit.text(),
+                            stratification=stratification,
+                            doubleWide=self.alchemicalAdvancedSettings.doubleWideCheckbox.isChecked(),
+                            minBeforeSample=self.alchemicalAdvancedSettings.minBeforeSampleCheckbox.isChecked(),
+                            membraneProtein=self.alchemicalAdvancedSettings.memProCheckbox.isChecked(),
+                            neutralizeLigOnly=self.alchemicalAdvancedSettings.neutralizeLigOnlyCombobox.currentText(),
+                            pinDownPro=self.alchemicalAdvancedSettings.pinDownProCheckbox.isChecked(),
+                            useOldCv=self.alchemicalAdvancedSettings.useOldCvCheckbox.isChecked(),
+                            vmdPath=vmdPath,
+                            OPLSMixingRule=self.alchemicalAdvancedSettings.OPLSMixingRuleCheckbox.isChecked(),
+                            considerRMSDCV=self.alchemicalAdvancedSettings.considerRMSDCVCheckbox.isChecked(),
+                            CUDASOAIntegrator=self.alchemicalAdvancedSettings.useCUDASOAIntegrator.isChecked(),
+                            timestep=float(self.alchemicalAdvancedSettings.timestepLineEdit.text()),
+                            reEq=self.alchemicalAdvancedSettings.reEqCheckbox.isChecked(),
+                            useLDDM=self.alchemicalAdvancedSettings.LDDMCheckbox.isChecked(),
+                            useLambdaABF=self.alchemicalAdvancedSettings.useWTMLambdaABFCheckbox.isChecked(),
                         )
                     except PermissionError:
                         QMessageBox.warning(
@@ -3445,14 +2342,12 @@ Unknown error!",
             # No GaWTM correction files found, read PMFs directly
             pmfs = [ploter.readPMF(item) for item in pmfFiles]
         else:
-            # GaWTM simulation: pair czar.pmf files with their corrections
-            (
-                paired,
-                unpaired_czar,
-                orphan_corrections,
-                other_files,
-                wrong_correction_files,
-            ) = ploter.pairGaWTMFiles(pmfFiles)
+            try:
+                result = ploter.pairGaWTMFiles(pmfFiles)
+            except ValueError as exc:
+                QMessageBox.warning(self, "Error", str(exc))
+                return None
+            paired, unpaired_czar, orphan_corrections, other_files, wrong_correction_files = result
 
             # Check for wrong correction file type first
             if wrong_correction_files:
@@ -3511,9 +2406,23 @@ Unknown error!",
             for pmfFile in other_files:
                 pmfs.append(ploter.readPMF(pmfFile))
 
-        return ploter.mergePMF(pmfs)
+        try:
+            return ploter.mergePMF(pmfs, requireAll=True)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Error", str(exc))
+            return None
+
+    def _historyWarning(self, message):
+        QMessageBox.warning(self, "History PMF", message)
 
     def _getMergedHistPMF(self):
+        try:
+            return self._mergeHistoryFiles()
+        except (ValueError, OSError) as exc:
+            self._historyWarning(str(exc))
+            return None
+
+    def _mergeHistoryFiles(self):
         """Read History PMF files from mergePmfBox and return the merged History PMF.
 
         For GaWTM simulations, the user should add both .hist.czar.pmf files and their
@@ -3533,16 +2442,15 @@ Unknown error!",
 
         if not ploter.isGaWTMHist(pmfFiles):
             # No GaWTM correction files found, read History PMFs directly
-            all_hist_pmfs = [ploter.readHistPMF(item) for item in pmfFiles]
+            all_hist_pmfs = [ploter.readCompleteHistory(item, on_warning=self._historyWarning, keep_slots=True)
+                             for item in pmfFiles]
         else:
-            # GaWTM simulation: pair hist.czar.pmf files with their corrections
-            (
-                paired,
-                unpaired_czar,
-                orphan_corrections,
-                other_files,
-                wrong_correction_files,
-            ) = ploter.pairGaWTMHistFiles(pmfFiles)
+            try:
+                result = ploter.pairGaWTMHistFiles(pmfFiles)
+            except ValueError as exc:
+                QMessageBox.warning(self, "Error", str(exc))
+                return None
+            paired, unpaired_czar, orphan_corrections, other_files, wrong_correction_files = result
 
             # Check for wrong correction file type first
             if wrong_correction_files:
@@ -3589,7 +2497,8 @@ Unknown error!",
                 try:
                     all_hist_pmfs.append(
                         ploter.correctGaWTMHist(
-                            pmfFile, correctionFile, is_hist_correction
+                            pmfFile, correctionFile, is_hist_correction, on_warning=self._historyWarning,
+                            keep_slots=True
                         )
                     )
                 except ploter.NoCorrectionFileError as e:
@@ -3598,9 +2507,14 @@ Unknown error!",
 
             # Process other History PMF files (non-GaWTM format)
             for pmfFile in other_files:
-                all_hist_pmfs.append(ploter.readHistPMF(pmfFile))
+                all_hist_pmfs.append(ploter.readCompleteHistory(
+                    pmfFile, on_warning=self._historyWarning, keep_slots=True))
 
-        return ploter.mergeHistPMF(all_hist_pmfs)
+        try:
+            return ploter.mergeHistPMF(all_hist_pmfs, requireAll=True)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Error", str(exc))
+            return None
 
     def _savePMFs(self):
         """Save merged PMFs to a file.
@@ -3690,7 +2604,11 @@ Unknown error!",
                 QMessageBox.warning(self, "Error", f"file {path} does not exist!")
                 return
 
-            rmsds = ploter.parseHistFile(path)
+            try:
+                rmsds = ploter.parseHistFile(path, on_warning=self._historyWarning)
+            except (ValueError, OSError) as exc:
+                self._historyWarning(str(exc))
+                return
             ploter.plotConvergence(rmsds)
 
         return f
@@ -3717,7 +2635,11 @@ Unknown error!",
             if not savePath:
                 return
 
-            rmsds = ploter.parseHistFile(path)
+            try:
+                rmsds = ploter.parseHistFile(path, on_warning=self._historyWarning)
+            except (ValueError, OSError) as exc:
+                self._historyWarning(str(exc))
+                return
             ploter.saveConvergence(rmsds, savePath)
             QMessageBox.information(self, "Save", f"Data saved successfully!")
 
@@ -3843,16 +2765,8 @@ Unknown error!",
                     "namd",
                     "alchemical",
                 )
-                forwardProfile = np.transpose(
-                    pTreat._tiLogFile(
-                        forwardFilePath, self.isRigidLigandCheckbox.isChecked()
-                    )
-                )
-                backwardProfile = np.transpose(
-                    pTreat._tiLogFile(
-                        backwardFilePath, self.isRigidLigandCheckbox.isChecked()
-                    )
-                )
+                forwardProfile = np.transpose(pTreat._tiLogFile(forwardFilePath))
+                backwardProfile = np.transpose(pTreat._tiLogFile(backwardFilePath))
 
             return forwardProfile, backwardProfile
 
@@ -3977,25 +2891,13 @@ through the geometrical route!",
         self.geometricAdvancedSettings.useCUDASOAIntegrator.setChecked(True)
         self.geometricAdvancedSettings.useGaWTMCheckbox.setChecked(False)
 
-        # Set RMSD CV checkbox based on ligand type for both Advanced Settings
-        if ligandType == "flexible":
-            self.geometricAdvancedSettings.considerRMSDCVCheckbox.setChecked(True)
-            self.alchemicalAdvancedSettings.considerRMSDCVCheckbox.setChecked(True)
-            QMessageBox.information(
-                self,
-                "Settings",
-                f"Changed settings for protein-ligand (flexible) binding free-energy calculations \
-through the geometrical route!",
-            )
-        else:  # rigid
-            self.geometricAdvancedSettings.considerRMSDCVCheckbox.setChecked(False)
-            self.alchemicalAdvancedSettings.considerRMSDCVCheckbox.setChecked(False)
-            QMessageBox.information(
-                self,
-                "Settings",
-                f"Changed settings for protein-ligand (rigid) binding free-energy calculations \
-through the geometrical route!",
-            )
+        self.geometricAdvancedSettings.considerRMSDCVCheckbox.setChecked(ligandType == "flexible")
+        QMessageBox.information(
+            self,
+            "Settings",
+            f"Changed settings for protein-ligand ({ligandType}) binding free-energy calculations "
+            "through the geometrical route!",
+        )
 
     def _quickSetProteinLigandAlchemical(self):
         """quick setting for protein-ligand binding free energy calculations through the alchemical route"""
@@ -4017,25 +2919,13 @@ through the geometrical route!",
         self.alchemicalAdvancedSettings.LDDMCheckbox.setChecked(False)
         self.alchemicalAdvancedSettings.useWTMLambdaABFCheckbox.setChecked(False)
 
-        # Set RMSD CV checkbox based on ligand type for both Advanced Settings
-        if ligandType == "flexible":
-            self.geometricAdvancedSettings.considerRMSDCVCheckbox.setChecked(True)
-            self.alchemicalAdvancedSettings.considerRMSDCVCheckbox.setChecked(True)
-            QMessageBox.information(
-                self,
-                "Settings",
-                f"Changed settings for protein-ligand (flexible) binding free-energy calculations \
-through the alchemical route!",
-            )
-        else:  # rigid
-            self.geometricAdvancedSettings.considerRMSDCVCheckbox.setChecked(False)
-            self.alchemicalAdvancedSettings.considerRMSDCVCheckbox.setChecked(False)
-            QMessageBox.information(
-                self,
-                "Settings",
-                f"Changed settings for protein-ligand (rigid) binding free-energy calculations \
-through the alchemical route!",
-            )
+        self.alchemicalAdvancedSettings.considerRMSDCVCheckbox.setChecked(ligandType == "flexible")
+        QMessageBox.information(
+            self,
+            "Settings",
+            f"Changed settings for protein-ligand ({ligandType}) binding free-energy calculations "
+            "through the alchemical route!",
+        )
 
     def _quickSetProteinLigandLDDM(self):
         """quick setting for protein-ligand binding free energy calculations through the alchemical route"""

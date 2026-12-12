@@ -9,6 +9,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy import interpolate
 
+from BFEE2.commonTools.historyPMF import iterHistoryFrames, readCompleteHistory
+
 
 # an runtime error
 # does not have corresponding correction for a pmf
@@ -109,53 +111,58 @@ def pairGaWTMFiles(pmfFiles):
             other_files: list of other PMF files
             wrong_correction_files: list of .reweightamd1.reweight.pmf files (wrong type)
     """
-    # Separate czar.pmf files and correction files
-    czar_files = {}  # baseName -> filePath
-    czar_file_candidates = {}  # baseName -> list of candidate base names for matching
-    correction_files = {}  # baseName -> filePath
-    other_files = []  # files that are neither
-    wrong_correction_files = []  # .reweightamd1.reweight.pmf files (wrong type)
-    
-    for filePath in pmfFiles:
-        fileName = pathlib.Path(filePath).name
-        if fileName.endswith('.reweightamd1.cumulant.pmf'):
-            baseName = getGaWTMBaseName(filePath)
-            correction_files[baseName] = filePath
-        elif fileName.endswith('.reweightamd1.reweight.pmf'):
-            # Wrong correction file type
-            wrong_correction_files.append(filePath)
-        elif fileName.endswith('.czar.pmf'):
-            baseName = getGaWTMBaseName(filePath)
-            czar_files[baseName] = filePath
-            czar_file_candidates[baseName] = getGaWTMBaseNames(filePath)
+    return _pairGaWTM(pmfFiles, history=False)
+
+
+def _pairGaWTM(paths, history):
+    names = getGaWTMHistBaseNames if history else getGaWTMBaseNames
+    base = getGaWTMHistBaseName if history else getGaWTMBaseName
+    czars, corrections, other, wrong = {}, {}, [], []
+    for path in paths:
+        file = pathlib.Path(path)
+        hist = history and file.name.endswith('.reweightamd1.cumulant.hist.pmf')
+        if hist or file.name.endswith('.reweightamd1.cumulant.pmf'):
+            key = (file.absolute().parent, base(path))
+            # Prefer a history correction over its single-frame fallback locally.
+            if hist or key not in corrections:
+                corrections[key] = (path, hist) if history else (path,)
+        elif file.name.endswith('.reweightamd1.reweight.pmf') or (
+                history and file.name.endswith('.reweightamd1.reweight.hist.pmf')):
+            wrong.append(path)
+        elif file.name.endswith('.hist.czar.pmf' if history else '.czar.pmf'):
+            czars[path] = names(path)
         else:
-            other_files.append(filePath)
-    
-    # Pair files by base name (with flexible matching)
-    paired = []
-    unpaired_czar = []
-    matched_corrections = set()  # Track which correction files have been matched
-    
-    for baseName, czarPath in czar_files.items():
-        # Try all candidate base names for this czar file
-        candidates = czar_file_candidates.get(baseName, [baseName])
-        matched = False
-        for candidate in candidates:
-            if candidate in correction_files:
-                paired.append((czarPath, correction_files[candidate]))
-                matched_corrections.add(candidate)
-                matched = True
+            other.append(path)
+
+    # Reserve local matches first, including the .abfN fallback. Different
+    # .abfN names may share a correction as before, but duplicate names may not.
+    matches = {}
+    for path, candidates in czars.items():
+        directory = pathlib.Path(path).absolute().parent
+        for name in candidates:
+            if (directory, name) in corrections:
+                matches[path] = (directory, name)
                 break
-        if not matched:
-            unpaired_czar.append(czarPath)
-    
-    # Find orphan correction files (correction without czar.pmf)
-    orphan_corrections = []
-    for baseName, corrPath in correction_files.items():
-        if baseName not in matched_corrections:
-            orphan_corrections.append(corrPath)
-    
-    return paired, unpaired_czar, orphan_corrections, other_files, wrong_correction_files
+    local = set(matches.values())
+    claimed = set()
+    for path, candidates in czars.items():
+        if path in matches:
+            continue
+        for name in candidates:
+            options = [key for key in corrections if key[1] == name and key not in local]
+            if not options:
+                continue
+            if len(options) != 1 or candidates[0] in claimed:
+                raise ValueError(f'Ambiguous GaWTM correction for {path}; select matching files by directory.')
+            claimed.add(candidates[0])
+            matches[path] = options[0]
+            break
+
+    used = set(matches.values())
+    paired = [(p, *corrections[matches[p]]) for p in czars if p in matches]
+    unpaired = [p for p in czars if p not in matches]
+    orphan = [value[0] for key, value in corrections.items() if key not in used]
+    return paired, unpaired, orphan, other, wrong
 
 def correctGaWTM(pmfFile, correctionFile=None):
     """read a 1D namd PMF file and correct it using cumulant.pmf file
@@ -197,17 +204,26 @@ def readPMF(pmfFile):
 
     return np.loadtxt(pmfFile)
 
-def mergePMF(pmfFiles):
+def mergePMF(pmfFiles, *, requireAll=False):
     """merge several PMF files
 
     Args:
         pmfFiles (list of np.arrays): list of 1D pmfs
+        requireAll (bool): reject incompatible windows instead of returning a partial PMF.
 
     Returns:
         np.array (N*2): merged PMF if the PMFs overlap, pmfFiles[0] otherwise
     """    
     
     numPmfs = len(pmfFiles)
+    if requireAll and (not numPmfs or any(p.ndim != 2 or not len(p) or p.shape[1] < 2 for p in pmfFiles)):
+        raise ValueError('Cannot merge empty or invalid PMF windows.')
+    if requireAll:
+        # A single shared endpoint does not establish equal grid spacing.
+        widths = [np.diff(p[:, 0]) for p in pmfFiles if len(p) > 1]
+        if widths and any(np.any(w <= 0) or not np.allclose(w, widths[0][0], rtol=1e-5, atol=1e-8)
+                          for w in widths):
+            raise ValueError('Cannot merge PMF windows: grids have incompatible spacing.')
     assert(numPmfs > 0)
     
     # sort pmfs
@@ -221,12 +237,17 @@ def mergePMF(pmfFiles):
             for j in range(len(finalPMF)):
                 if finalPMF[j][0] == pmfFiles[pmfSort[i]][0][0]:
                     # overlapped region
+                    if requireAll and not np.array_equal(finalPMF[j:, 0], pmfFiles[pmfSort[i]][:len(finalPMF)-j, 0]):
+                        raise ValueError('Cannot merge PMF windows: overlapping grids do not match.')
                     avgDifference = np.average(finalPMF[j:,1:] - pmfFiles[pmfSort[i]][0:len(finalPMF)-j,1:])
                     pmfFiles[pmfSort[i]][:,1:] += avgDifference
                     finalPMF[j:,1:] = (finalPMF[j:,1:] + pmfFiles[pmfSort[i]][0:len(finalPMF)-j,1:]) / 2
                     # other region
                     finalPMF = np.append(finalPMF, pmfFiles[pmfSort[i]][len(finalPMF)-j:], axis=0)
                     break
+            else:
+                if requireAll:
+                    raise ValueError('Cannot merge all PMF windows: check window overlap and grid alignment.')
 
     finalPMF[:,1] -= finalPMF[:,1].min()
 
@@ -345,58 +366,7 @@ def pairGaWTMHistFiles(pmfFiles):
         hist.czar.pmf files, orphan correction files, other PMF files, and
         wrong .reweightamd1.reweight.pmf correction files.
     """
-    czar_files = {}  # baseName -> filePath
-    czar_file_candidates = {}  # baseName -> list of candidate base names for matching
-    correction_files = {}  # baseName -> (filePath, is_hist_correction)
-    other_files = []
-    wrong_correction_files = []  # .reweightamd1.reweight.pmf files (wrong type)
-    
-    for filePath in pmfFiles:
-        fileName = pathlib.Path(filePath).name
-        if fileName.endswith('.reweightamd1.cumulant.hist.pmf'):
-            baseName = getGaWTMHistBaseName(filePath)
-            correction_files[baseName] = (filePath, True)
-        elif fileName.endswith('.reweightamd1.cumulant.pmf'):
-            baseName = getGaWTMHistBaseName(filePath)
-            # Only add if not already have a hist correction (prefer hist over single-frame)
-            if baseName not in correction_files:
-                correction_files[baseName] = (filePath, False)
-        elif fileName.endswith('.reweightamd1.reweight.hist.pmf') or \
-             fileName.endswith('.reweightamd1.reweight.pmf'):
-            # Wrong correction file type
-            wrong_correction_files.append(filePath)
-        elif fileName.endswith('.hist.czar.pmf'):
-            baseName = getGaWTMHistBaseName(filePath)
-            czar_files[baseName] = filePath
-            czar_file_candidates[baseName] = getGaWTMHistBaseNames(filePath)
-        else:
-            other_files.append(filePath)
-    
-    # Pair files by base name (with flexible matching)
-    paired = []
-    unpaired_czar = []
-    matched_corrections = set()  # Track which correction files have been matched
-    
-    for baseName, czarPath in czar_files.items():
-        # Try all candidate base names for this czar file
-        candidates = czar_file_candidates.get(baseName, [baseName])
-        matched = False
-        for candidate in candidates:
-            if candidate in correction_files:
-                corrPath, is_hist = correction_files[candidate]
-                paired.append((czarPath, corrPath, is_hist))
-                matched_corrections.add(candidate)
-                matched = True
-                break
-        if not matched:
-            unpaired_czar.append(czarPath)
-    
-    orphan_corrections = []
-    for baseName, (corrPath, _) in correction_files.items():
-        if baseName not in matched_corrections:
-            orphan_corrections.append(corrPath)
-    
-    return paired, unpaired_czar, orphan_corrections, other_files, wrong_correction_files
+    return _pairGaWTM(pmfFiles, history=True)
 
 def readHistPMF(histPmfFile):
     """Read a History PMF file and return a list of PMF frames.
@@ -409,42 +379,10 @@ def readHistPMF(histPmfFile):
     Returns:
         list[np.array]: list of PMF frames, each as (N, 2) array
     """
-    frames = []
-    current_frame = []
-    
-    with open(histPmfFile, 'r') as f:
-        for line in f:
-            stripped = line.strip()
-            
-            # Skip empty lines
-            if not stripped:
-                # If we have accumulated data, save the frame
-                if current_frame:
-                    frames.append(np.array(current_frame))
-                    current_frame = []
-                continue
-            
-            # Skip comment/header lines
-            if stripped.startswith('#'):
-                continue
-            
-            # Parse data line
-            parts = stripped.split()
-            if len(parts) >= 2:
-                try:
-                    x = float(parts[0])
-                    y = float(parts[1])
-                    current_frame.append([x, y])
-                except ValueError:
-                    continue
-    
-    # Don't forget the last frame if file doesn't end with empty line
-    if current_frame:
-        frames.append(np.array(current_frame))
-    
-    return frames
+    with open(histPmfFile, 'r', encoding='utf-8') as f:
+        return [frame for frame, _ in iterHistoryFrames(f)]
 
-def correctGaWTMHist(histPmfFile, correctionFile, is_hist_correction=True):
+def correctGaWTMHist(histPmfFile, correctionFile, is_hist_correction=True, *, on_warning=None, keep_slots=False):
     """Apply GaWTM correction to a History PMF file.
     
     Args:
@@ -456,22 +394,26 @@ def correctGaWTMHist(histPmfFile, correctionFile, is_hist_correction=True):
     Returns:
         list[np.array]: list of corrected PMF frames
     """
-    pmf_frames = readHistPMF(histPmfFile)
+    pmf_frames = readCompleteHistory(histPmfFile, on_warning=on_warning, keep_slots=True)
     
     if not os.path.exists(correctionFile):
         raise NoCorrectionFileError(f'{histPmfFile} does not have a corresponding correction!')
     
     if is_hist_correction:
         # History correction file - apply frame by frame
-        correction_frames = readHistPMF(correctionFile)
+        correction_frames = readCompleteHistory(correctionFile, on_warning=on_warning, keep_slots=True)
         
-        # Interpolate correction frames if needed to match PMF frames
         if len(correction_frames) != len(pmf_frames):
-            correction_frames = interpolateHistPMFFrames([correction_frames], len(pmf_frames))[0]
+            pmf_frames, correction_frames = _alignHistorySlots(
+                [pmf_frames, correction_frames], len(pmf_frames))
         
         corrected_frames = []
         for i, pmf in enumerate(pmf_frames):
             correction = correction_frames[i]
+            if pmf is None or correction is None:
+                if keep_slots:
+                    corrected_frames.append(None)
+                continue
             correction_interp = interpolate.interp1d(
                 correction[:, 0], correction[:, 1], fill_value="extrapolate"
             )
@@ -479,21 +421,39 @@ def correctGaWTMHist(histPmfFile, correctionFile, is_hist_correction=True):
             corrected[:, 1] += correction_interp(pmf[:, 0])
             corrected_frames.append(corrected)
         
+        if not any(frame is not None for frame in corrected_frames):
+            raise ValueError('No complete matching PMF and correction frames.')
         return corrected_frames
     else:
         # Single-frame correction file - apply same correction to all frames
-        correction_data = np.loadtxt(correctionFile)
+        corrections = readCompleteHistory(correctionFile, on_warning=on_warning, keep_slots=True)
+        if len(corrections) != 1:
+            raise ValueError(f'Expected one correction frame in {correctionFile}')
+        correction_data = corrections[0]
         correction_interp = interpolate.interp1d(
             correction_data[:, 0], correction_data[:, 1], fill_value="extrapolate"
         )
         
         corrected_frames = []
         for pmf in pmf_frames:
+            if pmf is None:
+                if keep_slots:
+                    corrected_frames.append(None)
+                continue
             corrected = pmf.copy()
             corrected[:, 1] += correction_interp(pmf[:, 0])
             corrected_frames.append(corrected)
         
         return corrected_frames
+
+def _alignHistorySlots(histories, target):
+    # BFEE writes PMF and correction frames at the same interval. A truncated
+    # frame is a missing time slot, not a reason to stretch the other histories.
+    if any(frame is None for history in histories for frame in history):
+        length = max(map(len, histories))
+        return [list(history) + [None] * (length - len(history)) for history in histories]
+    return interpolateHistPMFFrames(histories, target)
+
 
 def interpolateHistPMFFrames(all_hist_pmfs, target_num_frames):
     """Interpolate history PMF frames to a target number of frames.
@@ -537,7 +497,10 @@ def interpolateHistPMFFrames(all_hist_pmfs, target_num_frames):
             lower_frame = hist_pmf[lower_idx]
             upper_frame = hist_pmf[upper_idx]
             
-            if weight == 0 or lower_idx == upper_idx:
+            if lower_frame is None or (weight != 0 and upper_frame is None):
+                # Do not interpolate through a missing time slot.
+                new_frames.append(None)
+            elif weight == 0 or lower_idx == upper_idx:
                 # No interpolation needed
                 new_frames.append(lower_frame.copy())
             else:
@@ -555,7 +518,7 @@ def interpolateHistPMFFrames(all_hist_pmfs, target_num_frames):
     
     return interpolated
 
-def mergeHistPMF(all_hist_pmfs):
+def mergeHistPMF(all_hist_pmfs, *, requireAll=False):
     """Merge multiple history PMF files frame-by-frame.
     
     Each input is a list of frames (from different PMF windows).
@@ -565,10 +528,13 @@ def mergeHistPMF(all_hist_pmfs):
     Args:
         all_hist_pmfs (list[list[np.array]]): list of history PMFs, 
             each is a list of frames from one window
+        requireAll (bool): require every window to participate in every merged frame.
     
     Returns:
         list[np.array]: merged history PMF (list of merged frames)
     """
+    if requireAll and (not all_hist_pmfs or any(not len(frames) for frames in all_hist_pmfs)):
+        raise ValueError('Cannot merge empty history PMF windows.')
     if not all_hist_pmfs:
         return []
     
@@ -578,8 +544,8 @@ def mergeHistPMF(all_hist_pmfs):
     if max_frames == 0:
         return []
     
-    # Interpolate all to have the same number of frames
-    interpolated = interpolateHistPMFFrames(all_hist_pmfs, max_frames)
+    # Retain real time slots if any window has a truncated frame.
+    interpolated = _alignHistorySlots(all_hist_pmfs, max_frames)
     
     # Merge frame-by-frame
     merged_frames = []
@@ -587,10 +553,12 @@ def mergeHistPMF(all_hist_pmfs):
         # Collect the same frame from all windows
         frames_to_merge = [hist_pmf[frame_idx] for hist_pmf in interpolated if hist_pmf]
         
-        if frames_to_merge:
-            merged = mergePMF(frames_to_merge)
+        if frames_to_merge and all(frame is not None for frame in frames_to_merge):
+            merged = mergePMF(frames_to_merge, requireAll=requireAll)
             merged_frames.append(merged)
     
+    if requireAll and not merged_frames:
+        raise ValueError('No complete matching History PMF frames.')
     return merged_frames
 
 def writeHistPMF(histPmfFile, frames):
@@ -688,31 +656,13 @@ def readFrame(input):
         float: RMSD with respect to zero array
     """
 
-    G = []
-    while True:
-        line = input.readline()
-        
-        # end of file
-        if not line:
-            return False
-            
-        splitedLine = line.strip().split()
-        if splitedLine == []:
-            if G == []:
-                continue
-            else:
-                break
-        if splitedLine[0].startswith('#'):
-            continue
+    item = next(iterHistoryFrames(input), None)
+    if item is None:
+        return False
+    frame, _ = item
+    return calcRMSD(frame[:, 1])
 
-        G.append(float(splitedLine[1]))
-
-    if G != []:
-        return calcRMSD(G)
-    else:
-        return None
-
-def parseHistFile(histPath):
+def parseHistFile(histPath, *, on_warning=None):
     """parse a hist.czar.pmf file and return frame-RMSD list
 
     Args:
@@ -722,14 +672,7 @@ def parseHistFile(histPath):
         1D np.array: time evolution of RMSD with respect to zero array
     """    
     
-    rmsd = []
-    with open(histPath, 'r') as ifile:
-        while True:
-            rmsdPerFrame = readFrame(ifile)
-            if rmsdPerFrame is False:
-                break
-            rmsd.append(rmsdPerFrame)
-    return rmsd
+    return [calcRMSD(frame[:, 1]) for frame in readCompleteHistory(histPath, on_warning=on_warning)]
 
 def plotConvergence(rmsdList):
     """plot the time evolution of PMF rmsd

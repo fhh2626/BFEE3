@@ -3,10 +3,13 @@ import numpy as np
 import os
 import sys
 import posixpath
+import re
+import shlex
+from pathlib import Path, PureWindowsPath
+from BFEE2.commonTools.fileParser import loadStructure, validBox
 import string
 import logging
 import shutil
-from MDAnalysis import Universe
 from MDAnalysis.units import convert
 from MDAnalysis import transformations
 from math import isclose
@@ -46,31 +49,56 @@ def scanGromacsTopologyInclude(gmxTopFile, logger=None):
                 logger for debugging
     """    
 
-    topology_dirpath = os.path.dirname(os.path.abspath(gmxTopFile))
-    include_files = []
-    include_strings = []
-    with open(gmxTopFile, 'r') as finput:
-        for line in finput:
-            line = line.strip()
-            if line.startswith('#include'):
-                # this is an include line
-                # find the first quote
-                first_quote = line.find('"')
-                # find the second quote
-                second_quote = line.find('"', first_quote+1)
-                # save the string of include
-                include_str = line[first_quote+1:second_quote]
-                # find the absolute path and save it to the list
-                include_filename = os.path.join(topology_dirpath, include_str).replace('\\', '/')
-                if (posixpath.exists(include_filename)):
-                    include_files.append(include_filename)
-                    include_strings.append(include_str)
+    top = Path(gmxTopFile).absolute()
+    root = top.parent.resolve()
+    pending = [root / top.name]
+    seen = {pending[0]}
+    includes = {}
+    directive = re.compile(r'^\s*#\s*include\s*(?:"([^"]+)"|<([^>]+)>)')
+    while pending:
+        current = pending.pop()
+        with current.open(encoding='utf-8', errors='surrogateescape') as stream:
+            for line in stream:
+                match = directive.match(line)
+                if not match:
+                    continue
+                name = (match[1] or match[2]).replace('\\', '/')
+                # Absolute references are external, never output destinations.
+                if PureWindowsPath(name).anchor:
+                    continue
+                source = Path(os.path.abspath(current.parent / name))
+                if source in seen:
+                    continue
+                seen.add(source)
+                if not source.is_file():
+                    # GROMACS may resolve these via GMXLIB or an inactive #ifdef.
+                    if logger:
+                        logger.warning(f'Unresolved local include: {name}')
+                    continue
+                if root not in source.parents or root not in source.resolve().parents:
+                    raise ValueError(f'Topology include outside local directory: {name}')
+                includes[source.as_posix()] = source.relative_to(root).as_posix()
+                if source.parent == source.parent.resolve():
+                    pending.append(source)
                 else:
-                    if logger is None:
-                        print(f'Warning: {include_filename} does not exists.')
-                    else:
-                        logger.warning(f'{include_filename} does not exists.')
-    return include_files, include_strings
+                    raise ValueError(f'Symlinked topology directory: {name}')
+    return list(includes), list(includes.values())
+
+
+def _copyIncludes(includes, destination):
+    root = Path(destination).resolve()
+    for source, relative in zip(*includes):
+        target = root / relative
+        if root not in target.resolve().parents:
+            raise ValueError(f'Unsafe topology output: {relative}')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+
+
+def _ensureCell(system):
+    if not validBox(system.dimensions):
+        system.trajectory.ts.triclinic_dimensions = get_cell(system.atoms.positions)
+    return system.trajectory.ts.triclinic_dimensions.sum(axis=0) / 2
 
 
 def measure_minmax(atom_positions):
@@ -210,8 +238,9 @@ def generateShellScript(shellTemplate, outputPrefix, logger=None, **kwargs):
     #else:
         #logger.info(f'generateShellScript: Generating {outputPrefix + ".sh"} from template {shellTemplate}...')
     #with open(shellTemplate, 'r', newline='\n') as finput:
-    content = string.Template(shellTemplate)
-    content = content.safe_substitute(**kwargs)
+    # Template values are shell literals. The templates quote runtime variables separately.
+    literals = {key: shlex.quote(str(value)) for key, value in kwargs.items()}
+    content = string.Template(shellTemplate).safe_substitute(literals)
     with open(outputPrefix + '.sh', 'w', newline='\n') as foutput:
         foutput.write(content)
 
@@ -263,7 +292,7 @@ class BFEEGromacs:
         temperature (float): the temperature of simulations (default : 300.0)
     """    
 
-    def __init__(self, structureFile, topologyFile, ligandOnlyStructureFile, ligandOnlyTopologyFile, baseDirectory=None, structureFormat='pdb', ligandOnlyStructureFileFormat='pdb'):
+    def __init__(self, structureFile, topologyFile, ligandOnlyStructureFile, ligandOnlyTopologyFile, baseDirectory=None, structureFormat='pdb', ligandOnlyStructureFileFormat=None):
         # setup the logger
         self.logger = logging.getLogger()
         self.logger.handlers.clear()
@@ -284,19 +313,18 @@ class BFEEGromacs:
 
         # start to load data into MDAnalysis
         self.logger.info(f'Calling MDAnalysis to load structure {self.structureFile} (format {structureFormat}).')
-        self.system = Universe(self.structureFile, format=structureFormat)
-        self.ligandOnlySystem = Universe(self.ligandOnlyStructureFile, format=structureFormat)
+        self.system = loadStructure(self.structureFile, format=structureFormat)
+        if ligandOnlyStructureFileFormat is None:
+            ligandOnlyStructureFileFormat = structureFormat
+        self.ligandOnlySystem = loadStructure(self.ligandOnlyStructureFile, format=ligandOnlyStructureFileFormat)
 
-        # some PDB files do not have cell info
-        # so we reset the cell by an estimation
         all_atoms = self.system.select_atoms("all")
         all_atoms_ligandOnly = self.ligandOnlySystem.select_atoms("all")
-        self.system.trajectory[0].triclinic_dimensions = get_cell(all_atoms.positions)
-        self.ligandOnlySystem.trajectory[0].triclinic_dimensions = get_cell(all_atoms_ligandOnly.positions)
-        dim = self.system.dimensions
-        ligandOnly_dim = self.ligandOnlySystem.dimensions
-        # measure the cell
-        volume = dim[0] * dim[1] * dim[2]
+        center = _ensureCell(self.system)
+        ligand_center = _ensureCell(self.ligandOnlySystem)
+        volume = self.system.trajectory.ts.volume
+        proteinIncludes = scanGromacsTopologyInclude(self.topologyFile, self.logger)
+        ligandIncludes = scanGromacsTopologyInclude(self.ligandOnlyTopologyFile, self.logger)
         self.logger.info(f'The volume of the simulation box is {volume} Å^3.')
 
         # set default temperature to 300.0 K
@@ -309,30 +337,8 @@ class BFEEGromacs:
         if not posixpath.exists(posixpath.join(self.baseDirectory, 'Ligand')):
             os.makedirs(posixpath.join(self.baseDirectory, 'Ligand'))
 
-        # check if the topologies have other itp files included
-        topologyIncludeFiles, topologyIncludeStrings = scanGromacsTopologyInclude(self.topologyFile)
-        for includeFile, includeString in zip(topologyIncludeFiles, topologyIncludeStrings):
-            # handle something like "#include "toppar/xxx.itp""
-            # in this case we need to create the directory named "toppar" in the base directory
-            dest_dirname = posixpath.dirname(includeString)
-            if dest_dirname:
-                # if dest_dirname is not empty
-                if not posixpath.exists(posixpath.join(self.baseDirectory, 'Protein', dest_dirname)):
-                # if the destination directory does not exist
-                    os.makedirs(posixpath.join(self.baseDirectory, 'Protein', dest_dirname))
-            shutil.copy(includeFile, posixpath.join(self.baseDirectory, 'Protein', dest_dirname))
-        # do the same thing to the ligand topology
-        topologyIncludeFiles, topologyIncludeStrings = scanGromacsTopologyInclude(self.ligandOnlyTopologyFile)
-        for includeFile, includeString in zip(topologyIncludeFiles, topologyIncludeStrings):
-            # handle something like "#include "toppar/xxx.itp""
-            # in this case we need to create the directory named "toppar" in the base directory
-            dest_dirname = posixpath.dirname(includeString)
-            if dest_dirname:
-                # if dest_dirname is not empty
-                if not posixpath.exists(posixpath.join(self.baseDirectory, 'Ligand', dest_dirname)):
-                # if the destination directory does not exist
-                    os.makedirs(posixpath.join(self.baseDirectory, 'Ligand', dest_dirname))
-            shutil.copy(includeFile, posixpath.join(self.baseDirectory, 'Ligand', dest_dirname))
+        _copyIncludes(proteinIncludes, Path(self.baseDirectory) / 'Protein')
+        _copyIncludes(ligandIncludes, Path(self.baseDirectory) / 'Ligand')
 
         #self.structureFile = shutil.copy(self.structureFile, self.baseDirectory)
         self.topologyFile = shutil.copy(self.topologyFile, posixpath.join(self.baseDirectory, 'Protein'))
@@ -344,7 +350,7 @@ class BFEEGromacs:
         moveVector = (-all_center[0], -all_center[1], -all_center[2])
         transformations.translate(moveVector)(all_atoms)
         all_center = measure_center(all_atoms.positions)
-        moveVector = (dim[0]/2, dim[1]/2, dim[2]/2)
+        moveVector = center
         transformations.translate(moveVector)(all_atoms)
         all_center = measure_center(all_atoms.positions)
 
@@ -352,7 +358,7 @@ class BFEEGromacs:
         moveVector = (-ligandOnly_center[0], -ligandOnly_center[1], -ligandOnly_center[2])
         transformations.translate(moveVector)(all_atoms_ligandOnly)
         ligandOnly_center = measure_center(all_atoms_ligandOnly.positions)
-        moveVector = (ligandOnly_dim[0]/2, ligandOnly_dim[1]/2, ligandOnly_dim[2]/2)
+        moveVector = ligand_center
         transformations.translate(moveVector)(all_atoms_ligandOnly)
         ligandOnly_center = measure_center(all_atoms_ligandOnly.positions)
 
@@ -1000,18 +1006,7 @@ class BFEEGromacs:
         if not posixpath.exists(generate_basename):
             self.logger.info(f'Making directory {os.path.abspath(generate_basename)}...')
             os.makedirs(generate_basename)
-        # check if the topologies have other itp files included
-        topologyIncludeFiles, topologyIncludeStrings = scanGromacsTopologyInclude(self.topologyFile)
-        for includeFile, includeString in zip(topologyIncludeFiles, topologyIncludeStrings):
-            # handle something like "#include "toppar/xxx.itp""
-            # in this case we need to create the directory named "toppar" in the base directory
-            dest_dirname = posixpath.dirname(includeString)
-            if dest_dirname:
-                # if dest_dirname is not empty
-                if not posixpath.exists(posixpath.join(self.baseDirectory, generate_basename, dest_dirname)):
-                    # if the destination directory does not exist
-                    os.makedirs(posixpath.join(self.baseDirectory, generate_basename, dest_dirname))
-            shutil.copy(includeFile, posixpath.join(self.baseDirectory, generate_basename, dest_dirname))
+        _copyIncludes(scanGromacsTopologyInclude(self.topologyFile), generate_basename)
         # Colvars filenames
         colvars_inputfile_basename_eq = posixpath.join(generate_basename, '007_eq_colvars')
         colvars_inputfile_basename = posixpath.join(generate_basename, '007_colvars')
