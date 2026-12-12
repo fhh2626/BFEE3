@@ -1,4 +1,5 @@
 import os
+from itertools import zip_longest
 
 def checkExistence(files):
     """check the existence of a series of files,
@@ -16,7 +17,7 @@ def checkExistence(files):
     return exist
     
 def compareTwoFiles(refFile, targetFile):
-    """compare two files, print different lines
+    """Compare files line by line, ignoring surrounding whitespace.
 
     Args:
         refFile (str): path of reference file
@@ -26,33 +27,9 @@ def compareTwoFiles(refFile, targetFile):
         bool: whether the two files are the same
     """
     
-    ref = open(refFile, 'r')
-    target = open(targetFile, 'r')
-    
-    same = True
-    
-    lineCount = 0
-    while True:
-        refLine = ref.readline()
-        targetLine = target.readline()
-        
-        if not refLine:
-            break
-        
-        if refLine.strip() != targetLine.strip():
-            #print(f'Warning! Lines {lineCount} of {refFile} and {targetFile} are not the same!')
-            #print(f'The reference is {refLine}')
-            #print(f'The target is {targetLine}')
-            same = False
-        
-        lineCount += 1
-        
-    #print(f'Comparison between {refFile} and {targetFile} finished!')
-    
-    ref.close()
-    target.close()
-    
-    return same
+    with open(refFile) as ref, open(targetFile) as target:
+        return all(a is not None and b is not None and a.strip() == b.strip()
+                   for a, b in zip_longest(ref, target))
     
 def checkAllFiles(refPath, targetPath, files):
     """check the existence of all the generated files, compare them with the references one by one,
@@ -64,12 +41,11 @@ def checkAllFiles(refPath, targetPath, files):
         files (str): files to compare, relative to '{targetPath}/BFEE' and '{refPath}'
     """
     
-    allFilesExist = checkExistence([f'{targetPath}/BFEE/{name}' for name in files])
-    if allFilesExist:
-        for name in files:
-            #print(f'Comparing {targetPath}/BFEE/{name} with {refPath}/{name}')
-            if not compareTwoFiles(f'{refPath}/{name}', f'{targetPath}/BFEE/{name}'):
-                print(f'Warning, {targetPath}/BFEE/{name} and {refPath}/{name} are not the same!')
-    else:
-        print(f'Error! some files do not exist!')
+    pairs = [(f'{refPath}/{name}', f'{targetPath}/BFEE/{name}') for name in files]
+    missing = [path for pair in pairs for path in pair if not os.path.isfile(path)]
+    if missing:
+        raise AssertionError(f'Missing files: {missing}')
+    different = [pair for pair in pairs if not compareTwoFiles(*pair)]
+    if different:
+        raise AssertionError(f'Files differ: {different}')
     print(f'Checking finished!')

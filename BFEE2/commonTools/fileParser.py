@@ -9,6 +9,27 @@ import MDAnalysis
 import numpy as np
 import parmed
 from MDAnalysis import transformations
+from MDAnalysis.lib.mdamath import box_volume, triclinic_vectors
+
+
+def validBox(dimensions):
+    if dimensions is None:
+        return False
+    box = np.asarray(dimensions, dtype=float)
+    return (box.shape == (6,) and np.isfinite(box).all()
+            and not np.array_equal(box, [1, 1, 1, 90, 90, 90])
+            and box_volume(box) > 0)
+
+
+def _conversionBox(box, coordinates):
+    # Legacy callers explicitly supply orthorhombic lengths.
+    if np.shape(box) == (3,) and validBox([*box, 90, 90, 90]):
+        return [*box, 90, 90, 90]
+    if validBox(box):
+        return box
+    if validBox(coordinates.box):
+        return coordinates.box
+    return [*box[:3], 90, 90, 90]
 
 
 # an runtime error
@@ -124,6 +145,55 @@ class fileParser:
         
         return ','.join([str(num+1) for num in atoms.residues.ix])
 
+    def fixedSelection(self, selection, match=None):
+        """Keep a selection tied to this topology across coordinate changes."""
+        atoms = self.uObject.select_atoms(selection)
+        indices = atoms.indices
+        if not len(indices):
+            raise ValueError(f'Empty selection: {selection}')
+        if match is not None:
+            original = match.uObject.select_atoms(selection)
+            # The two boxes may differ in solvent count. Compare each selected
+            # residue's ordinal among residues of its own type, not its raw resid.
+            def copyNumbers(group):
+                names = group.universe.residues.resnames
+                residues = group.residues
+                for name in np.unique(residues.resnames):
+                    chosen = residues.ix[residues.resnames == name]
+                    copies = np.flatnonzero(names == name)
+                    yield len(copies), np.searchsorted(copies, chosen).tolist()
+
+            if (not np.array_equal(original.resnames, atoms.resnames)
+                    or not np.array_equal(original.names, atoms.names)
+                    or list(copyNumbers(original)) != list(copyNumbers(atoms))):
+                raise ValueError(f'Large box selection differs from the complex: {selection}. '
+                                 'Use a selection that identifies the same atoms in both systems.')
+        runs = np.split(indices, np.flatnonzero(np.diff(indices) > 1) + 1)
+        return 'index ' + ' '.join(f'{r[0]}:{r[-1]}' for r in runs)
+
+    def amberMembraneSelection(self, selectionPro, selectionLig, selectionMembrane):
+        """Plan a residue-based cpptraj strip and map the ligand into its output."""
+        protein = self.uObject.select_atoms(selectionPro)
+        membrane = self.uObject.select_atoms(selectionMembrane)
+        ligand = self.uObject.select_atoms(selectionLig)
+        for name, group in [('protein', protein), ('membrane', membrane), ('ligand', ligand)]:
+            if not len(group):
+                raise ValueError(f'Empty {name} selection for Amber step 8')
+
+        # cpptraj :N uses one-based topology positions, not PDB residue labels.
+        remove = np.union1d(protein.resindices, membrane.resindices)
+        if np.isin(ligand.resindices, remove).any():
+            raise ValueError('Protein or membrane selection would remove a ligand residue')
+        retained = self.uObject.atoms[~np.isin(self.uObject.atoms.resindices, remove)]
+        heavy = ligand.select_atoms('not name H*')
+        if not len(heavy):
+            raise ValueError('No ligand heavy atoms for Amber step 8')
+        # Resolve the original selection before stripping: resid/index may change.
+        mapped = np.searchsorted(retained.indices, heavy.indices)
+        ranges = np.split(remove + 1, np.flatnonzero(np.diff(remove) > 1) + 1)
+        mask = ','.join(str(r[0]) if len(r) == 1 else f'{r[0]}-{r[-1]}' for r in ranges)
+        return mask, retained.indices, mapped
+
     def measureMinmax(self, selection):
         """mimic VMD measure minmax
 
@@ -194,6 +264,57 @@ class fileParser:
         center1 = self.measureCenter(selection1)
         center2 = self.measureCenter(selection2)
         return round(np.linalg.norm(center2 - center1), 1)
+
+    def originalBox(self, coorFile):
+        box = self.uObject.dimensions
+        if not validBox(box) and os.path.splitext(coorFile)[1].lower() in ('.rst7', '.rst', '.inpcrd'):
+            # MDAnalysis INPCRD readers can omit the optional trailing box.
+            box = parmed.amber.Rst7.open(coorFile).box
+        if validBox(box):
+            self.uObject.dimensions = box
+            return np.array(box, copy=True)
+
+    def rotateMembrane(self, box):
+        """Move the polar axis in the membrane plane, keeping the normal along Z."""
+        if box is None:
+            self.rotateSystem('z', -90)
+            return None
+        # Choose the equivalent basis (b, -a, c) and rotate b onto X.
+        a, b, c, alpha, beta, gamma = box
+        self.rotateSystem('z', -float(gamma))
+        rotated = np.array([b, a, c, 180 - beta, alpha, 180 - gamma])
+        self.uObject.dimensions = rotated
+        return rotated
+
+    def rotateForGromacs(self, box):
+        """Rotate around x, keeping the cell in GROMACS' canonical orientation."""
+        if box is None:
+            self.rotateSystem('x', 90)
+            return None
+        # Use the equivalent right-handed basis (a, -c, b). Rotate -c into
+        # the xy plane; for rectangular cells this simply exchanges y and z.
+        _, cy, cz = triclinic_vectors(box)[2]
+        self.rotateSystem('x', math.degrees(math.atan2(cz, -cy)))
+        a, b, c, alpha, beta, gamma = box
+        rotated = np.array([a, c, b, 180 - alpha, gamma, 180 - beta])
+        self.uObject.dimensions = rotated
+        return rotated
+
+    def centerForGromacs(self, box=None):
+        if not validBox(box):
+            box = self.uObject.dimensions
+        if not validBox(box):
+            box = np.r_[self.measurePBC()[0], 90, 90, 90]
+        self.uObject.dimensions = box
+        self.moveSystem(triclinic_vectors(box).sum(axis=0) / 2 - self.measureCenter('all'))
+        return box
+
+    def namdCell(self):
+        """Use the supplied cell vectors, falling back to coordinate spans if absent."""
+        box = self.uObject.dimensions
+        if not validBox(box):
+            return self.measurePBC()
+        return np.vstack((triclinic_vectors(box), self.measureCenter('all')))
 
     def measurePBC(self):
         """measure periodic boundary condition of the file
@@ -269,7 +390,7 @@ class fileParser:
             axisVector = (0,1,0)
         else:
             axisVector = (0,0,1)
-        transformations.rotate.rotateby(degrees, axisVector, ag=allAtoms)(allAtoms)
+        transformations.rotate.rotateby(degrees, axisVector, ag=allAtoms)(self.uObject.trajectory.ts)
 
     def centerSystem(self):
         """move all the atoms in the loaded file, 
@@ -293,8 +414,9 @@ def charmmToGromacs(psfFile, pdbFile, prmFiles, PBC, outputPrefix):
     struct.load_parameters(
         parmed.charmm.CharmmParameterSet(*prmFiles)
     )
-    struct.coordinates = parmed.load_file(pdbFile).coordinates
-    struct.box = [PBC[0], PBC[1], PBC[2], 90, 90, 90]
+    coordinates = parmed.load_file(pdbFile)
+    struct.coordinates = coordinates.coordinates
+    struct.box = _conversionBox(PBC, coordinates)
     struct.save(f'{outputPrefix}.top', format='gromacs')
     struct.save(f'{outputPrefix}.gro')
 
@@ -308,7 +430,7 @@ def amberToGromacs(parmFile, rstFile, PBC, outputPrefix):
         outputPrefix (str): path + prefix of the output file
     """
     struct = parmed.load_file(parmFile, xyz=rstFile)
-    struct.box = [PBC[0], PBC[1], PBC[2], 90, 90, 90]
+    struct.box = _conversionBox(PBC, struct)
     struct.save(f'{outputPrefix}.top', format='gromacs')
     struct.save(f'{outputPrefix}.gro')
 

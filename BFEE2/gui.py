@@ -7,6 +7,8 @@ import re
 import shutil
 import sys
 import webbrowser
+from queue import Empty, SimpleQueue
+from threading import Thread
 
 import numpy as np
 import requests
@@ -39,7 +41,6 @@ from PySide6.QtWidgets import (
     QListWidget,
     QMainWindow,
     QMessageBox,
-    QProgressDialog,
     QPushButton,
     QRadioButton,
     QSpacerItem,
@@ -423,7 +424,7 @@ class geometricAdvancedSettings(QWidget):
         self.strategy.setLayout(self.strategyLayout)
 
         # membrane protein
-        self.modeling = QGroupBox("Modeling (avaiable for CHARMM FF)")
+        self.modeling = QGroupBox("Modeling")
         self.modelingLayout = QVBoxLayout()
 
         self.memProCheckbox = QCheckBox("Membrane protein")
@@ -439,7 +440,15 @@ class geometricAdvancedSettings(QWidget):
         self.neutralizeLigOnlyLayout.addWidget(self.neutralizeLigOnlyLabel)
         self.neutralizeLigOnlyLayout.addWidget(self.neutralizeLigOnlyCombobox)
 
+        self.membraneSelectionLineEdit = QLineEdit()
+        self.membraneSelectionLineEdit.setPlaceholderText("Amber membrane selection, e.g. resname POPC POPE")
+        self.membraneSelectionLineEdit.setToolTip(
+            "Amber step 8: cpptraj removes whole protein and membrane residues. "
+            "Enter an MDAnalysis selection for the membrane only."
+        )
+        self.membraneSelectionLineEdit.hide()
         self.modelingLayout.addWidget(self.memProCheckbox)
+        self.modelingLayout.addWidget(self.membraneSelectionLineEdit)
         self.modelingLayout.addLayout(self.neutralizeLigOnlyLayout)
         self.modeling.setLayout(self.modelingLayout)
 
@@ -487,6 +496,11 @@ class geometricAdvancedSettings(QWidget):
             self.useCUDASOAIntegrator.setEnabled(True)
             self.useCUDASOAIntegrator.setChecked(True)
 
+    def _updateMembraneSelection(self):
+        self.membraneSelectionLineEdit.setEnabled(
+            self.memProCheckbox.isChecked() and self.considerRMSDCVCheckbox.isChecked()
+        )
+
     def _toggleRMSDLineEdits(self, checked):
         """Enable or disable RMSD(Bound) and RMSD(Unbound) LineEdits based on checkbox state."""
         self.stratificationRMSDBoundLineEdit.setEnabled(checked)
@@ -504,6 +518,9 @@ class geometricAdvancedSettings(QWidget):
             commonSlots.openFileDialog("pdb/gro", self.nonStandardSolventPdbLineEdit)
         )
         self.geometricAdvancedSettingsOKButton.clicked.connect(self.close)
+        self.membraneSelectionLineEdit.setEnabled(False)
+        self.memProCheckbox.toggled.connect(self._updateMembraneSelection)
+        self.considerRMSDCVCheckbox.toggled.connect(self._updateMembraneSelection)
         self.useGaWTMCheckbox.toggled.connect(self._toggleGaWTMBox)
         self.considerRMSDCVCheckbox.toggled.connect(self._toggleRMSDLineEdits)
 
@@ -693,7 +710,7 @@ class alchemicalAdvancedSettings(QWidget):
             self.useWTMLambdaABFCheckbox.setEnabled(False)
         else:
             self.boundRestraintsLineEdit.setEnabled(True)
-            self.unboundRestraintsLineEdit.setEnabled(True)
+            self.unboundRestraintsLineEdit.setEnabled(self.considerRMSDCVCheckbox.isChecked())
             self.considerRMSDCVCheckbox.setEnabled(True)
             self.reEqCheckbox.setEnabled(True)
             self.doubleWideCheckbox.setEnabled(True)
@@ -710,6 +727,21 @@ class alchemicalAdvancedSettings(QWidget):
         self.LDDMCheckbox.toggled.connect(self._toggleLDDMBox)
         self.considerRMSDCVCheckbox.toggled.connect(self._toggleRMSDLineEdit)
         self.alchemicalAdvancedSettingsOKButton.clicked.connect(self.close)
+
+
+def _request_completion(url, headers, data, replies, post):
+    """Worker: use only plain request data, never a Qt object."""
+    try:
+        response = post(url, headers=headers, json=data, timeout=30)
+        if response.status_code != 200:
+            replies.put((False, f"API request failed: {response.status_code}"))
+        else:
+            content = response.json()["choices"][0]["message"]["content"]
+            if not isinstance(content, str):
+                raise ValueError("Expected text in API response")
+            replies.put((True, content))
+    except Exception as exc:
+        replies.put((False, str(exc)))
 
 
 class AIAssistantDialog(QWidget):
@@ -753,10 +785,14 @@ class AIAssistantDialog(QWidget):
         },
     }
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, post=None):
         super().__init__(parent)
         self.parent = parent
+        self._post = post if post is not None else requests.post
         self.skillExecutor = AISkillExecutor(self)
+        self._replies = None
+        self._replyTimer = QtCore.QTimer(self)
+        self._replyTimer.timeout.connect(self._receiveReply)
         self._hasShownWelcomeMessage = False
         self._themeName = self._resolveThemeName()
         self._conversationEntries = []
@@ -819,7 +855,7 @@ class AIAssistantDialog(QWidget):
         """Send message to OpenAI-compatible API and display response"""
 
         user_message = self.inputLineEdit.text().strip()
-        if not user_message:
+        if not user_message or self._replies is not None:
             return
 
         # Add user message to display
@@ -874,21 +910,6 @@ class AIAssistantDialog(QWidget):
             )
             return
 
-        # Show a modal waiting dialog in front of the AI window
-        wait_dlg = QProgressDialog("Receiving server response...", None, 0, 0, self)
-        wait_dlg.setWindowTitle("Please wait")
-        wait_dlg.setCancelButton(None)  # non-interactive
-        wait_dlg.setWindowModality(QtCore.Qt.WindowModal)  # block AI window
-        wait_dlg.setAutoClose(False)
-        wait_dlg.setAutoReset(False)
-        wait_dlg.setMinimumDuration(0)
-
-        # Remove close/help buttons
-        wait_dlg.setWindowFlag(QtCore.Qt.WindowCloseButtonHint, False)
-        wait_dlg.setWindowFlag(QtCore.Qt.WindowContextHelpButtonHint, False)
-        wait_dlg.show()
-        QApplication.processEvents()
-
         # Prepare API request
         try:
             headers = {
@@ -915,32 +936,51 @@ class AIAssistantDialog(QWidget):
                 except ValueError:
                     pass
 
-            response = requests.post(
-                f"{api_base_url.rstrip('/')}/chat/completions",
-                headers=headers,
-                json=data,
-                timeout=30,
-            )
-
-            if response.status_code == 200:
-                result = response.json()
-                ai_response = result["choices"][0]["message"]["content"]
-                self._appendConversationText(f"AI: {ai_response}")
-                self.messageHistory += f"AI: {ai_response}\n"
-                self.skillExecutor.execute(ai_response)
-            else:
-                self._appendConversationText(
-                    f"AI: Error - API request failed: {response.status_code}"
-                )
-                self.messageHistory += (
-                    f"AI: Error - API request failed: {response.status_code}\n"
-                )
-
+            # Each request owns its queue. Clearing or closing detaches the queue
+            # without waiting for a network timeout or touching Qt from the worker.
+            self._replies = SimpleQueue()
+            self.sendButton.setEnabled(False)
+            self.sendButton.setText("Receiving server response...")
+            url = f"{api_base_url.rstrip('/')}/chat/completions"
+            Thread(target=_request_completion, args=(url, headers, data, self._replies, self._post),
+                   daemon=True).start()
+            self._replyTimer.start(50)
         except Exception as e:
-            self._appendConversationText(f"AI: Error - {str(e)}")
-            self.messageHistory += f"AI: Error - {str(e)}\n"
+            self._discardReply()
+            self._appendExecMessage(f"AI: Error - {e}")
+
+    def _receiveReply(self):
+        replies = self._replies
+        # A modal generation prompt runs a nested event loop. Leave the reply
+        # queued until the current operation has finished reading its settings.
+        if replies is None or QApplication.activeModalWidget() is not None:
+            return
+        try:
+            success, text = replies.get_nowait()
+        except Empty:
+            return
+        self._replyTimer.stop()
+        try:
+            if success:
+                self._appendExecMessage(f"AI: {text}")
+                self.skillExecutor.execute(text)
+            else:
+                self._appendExecMessage(f"AI: Error - {text}")
+        except Exception as exc:
+            self._appendExecMessage(f"AI: Error - {exc}")
         finally:
-            wait_dlg.close()
+            if replies is self._replies:
+                self._discardReply()
+
+    def _discardReply(self):
+        self._replyTimer.stop()
+        self._replies = None
+        self.sendButton.setEnabled(True)
+        self.sendButton.setText("Send")
+
+    def closeEvent(self, event):
+        self._discardReply()
+        super().closeEvent(event)
 
     def _appendConversationText(self, text: str):
         """Append a chat message using a bubble-style layout."""
@@ -1135,6 +1175,7 @@ class AIAssistantDialog(QWidget):
 
     def _clearMessageHistory(self):
         """Clear the message history"""
+        self._discardReply()
         self.conversationDisplay.clear()
         self._conversationEntries = []
         self.messageHistory = ""
@@ -2407,6 +2448,11 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
     def _changeFFButtonState(self):
         """enable/disable the add and clear button of force field section"""
 
+        geo = self.geometricAdvancedSettings
+        amber = self.forceFieldCombobox.currentText() == "Amber"
+        geo.membraneSelectionLineEdit.setVisible(amber)
+        geo.neutralizeLigOnlyLabel.setEnabled(not amber)
+        geo.neutralizeLigOnlyCombobox.setEnabled(not amber)
         if self.forceFieldCombobox.currentText() == "CHARMM":
             self.forceFieldAddButton.setEnabled(True)
             self.forceFieldClearButton.setEnabled(True)
@@ -2684,9 +2730,7 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
         Inputs:
             unit (string): 'namd' or 'gromacs'"""
 
-        pTreat = postTreatment.postTreatment(
-            float(self.postTemperatureLineEdit.text()), unit, "geometric"
-        )
+        rigid = self.geometricRigidLigandRadioButton.isChecked()
 
         pmfs = [
             self.rmsdBoundLineEdit.text(),
@@ -2699,29 +2743,34 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
             self.rmsdUnboundLineEdit.text(),
         ]
 
+        if rigid:
+            pmfs[0] = pmfs[7] = ""
         try:
+            pTreat = postTreatment.postTreatment(
+                float(self.postTemperatureLineEdit.text()), unit, "geometric"
+            )
+            rmsd_fc = 0.0 if rigid else float(self.fcRMSDLineEdit.text())
             parameters = [
-                float(self.fcRMSDLineEdit.text()),
+                rmsd_fc,
                 float(self.fcThetaLineEdit.text()),
                 float(self.fcPhiLineEdit.text()),
                 float(self.fcPsiLineEdit.text()),
                 float(self.fcthetaLineEdit.text()),
                 float(self.fcphiLineEdit.text()),
                 float(self.postRstarLineEdit.text()),
-                float(self.fcRMSDLineEdit.text()),
+                rmsd_fc,
             ]
-        except:
-            QMessageBox.warning(self, "Error", f"Force constant or r* input error!")
+        except (ValueError, ZeroDivisionError):
+            QMessageBox.warning(self, "Error", "Temperature, force constant or r* input error!")
             return
 
         # check inputs
         for index, item in enumerate(pmfs):
-            if (index != 0) and (index != 7) and (not os.path.exists(item)):
-                QMessageBox.warning(self, "Error", f"file {item} does not exist!")
+            if rigid and index in (0, 7):
+                continue
+            if not os.path.isfile(item):
+                QMessageBox.warning(self, "Error", f"Step {index + 1} PMF not found: {item}")
                 return
-            if (index == 7) and (not os.path.exists(item)):
-                # QMessageBox.warning(self, 'Warning', f'Supposing dealing with a rigid ligand!')
-                pass
 
         # Check if History PMFs mode is selected
         use_history_pmf = self.geometricHistoryPmfRadioButton.isChecked()
@@ -2794,6 +2843,23 @@ Standard Binding Free Energy:\n\
 ΔG(total)             = {result[9]:.2f} kcal/mol\n",
             )
 
+    @staticmethod
+    def _alchemicalPostFiles(files, rigid_ligand, bidirectional):
+        """Ignore disabled fields; validate required and supplied optional paths."""
+        files = list(files)
+        if not bidirectional:
+            files[1] = files[5] = ""
+        if rigid_ligand:
+            files[6] = files[7] = ""
+        for index, item in enumerate(files):
+            required = index in (0, 2, 4) or (index == 6 and not rigid_ligand)
+            if bidirectional and index in (1, 5):
+                required = True
+            if (required or item) and not os.path.isfile(item):
+                direction = "backward" if index % 2 else "forward"
+                raise ValueError(f"Step {index // 2 + 1} {direction} file not found: {item}")
+        return files
+
     def _showAlchemicalResults(self, unit):
         """calculate binding from the alchemical route,
             parameters in the alchemical tab will be read.
@@ -2803,9 +2869,8 @@ Standard Binding Free Energy:\n\
             unit (str): 'namd' or 'gromacs'
         """
 
-        pTreat = postTreatment.postTreatment(
-            float(self.alchemicalPostTemperatureLineEdit.text()), unit, "alchemical"
-        )
+        rigid_ligand = self.alchemicalRigidLigandRadio.isChecked()
+        bidirectional = self.alchemicalBidirectionalFEPRadio.isChecked()
 
         # alchemical outputs
         files = [
@@ -2832,7 +2897,8 @@ Standard Binding Free Energy:\n\
                 float(self.alchemicalfcRLineEdit.text()),
             ]
             temperature = float(self.alchemicalPostTemperatureLineEdit.text())
-        except:
+            pTreat = postTreatment.postTreatment(temperature, unit, "alchemical")
+        except (ValueError, ZeroDivisionError):
             QMessageBox.warning(
                 self,
                 "Error",
@@ -2846,44 +2912,14 @@ Standard Binding Free Energy:\n\
         elif self.alchemicalPostTypeBox.currentText() == "PMF":
             jobType = "pmf"
 
-        # check inputs
-        rigid_ligand = False
-        if jobType != "pmf":
-            for index, item in enumerate(
-                [
-                    self.alchemicalBackwardLineEdit1.text(),
-                    self.alchemicalBackwardLineEdit2.text(),
-                    self.alchemicalBackwardLineEdit3.text(),
-                    self.alchemicalBackwardLineEdit4.text(),
-                ]
-            ):
-                if (not os.path.exists(item)) and (index != 3):
-                    QMessageBox.warning(
-                        self,
-                        "Error",
-                        f"backward file {item} does not exist and is not empty!",
-                    )
-                    return
-
-        for index, item in enumerate(
-            [
-                self.alchemicalForwardLineEdit1.text(),
-                self.alchemicalForwardLineEdit2.text(),
-                self.alchemicalForwardLineEdit3.text(),
-                self.alchemicalForwardLineEdit4.text(),
-            ]
-        ):
-            if (not os.path.exists(item)) and (index != 3):
-                QMessageBox.warning(self, "Error", f"file {item} does not exist!")
-                return
-            elif (not os.path.exists(item)) and (index == 3):
-                # QMessageBox.warning(self, 'Warning', f'Supposing dealing with a rigid ligand!')
-                rigid_ligand = True
-
-        # calculate free energies
-        result, errors = pTreat.alchemicalBindingFreeEnergy(
-            files, parameters, temperature, jobType, rigid_ligand
-        )
+        try:
+            files = self._alchemicalPostFiles(files, rigid_ligand, bidirectional)
+            result, errors = pTreat.alchemicalBindingFreeEnergy(
+                files, parameters, temperature, jobType, rigid_ligand
+            )
+        except Exception as e:
+            QMessageBox.warning(self, "Error", f"Alchemical calculation failed: {e}")
+            return
 
         QMessageBox.about(
             self,
@@ -2909,14 +2945,10 @@ Standard Binding Free Energy:\n\
             unit (str): 'namd' or 'gromacs'
         """
 
-        pTreat = postTreatment.postTreatment(
-            float(self.LDDMPostTemperatureLineEdit.text()), unit, "LDDM"
-        )
-
-        # alchemical outputs
         try:
             temperature = float(self.LDDMPostTemperatureLineEdit.text())
-        except:
+            pTreat = postTreatment.postTreatment(temperature, unit, "LDDM")
+        except (ValueError, ZeroDivisionError):
             QMessageBox.warning(self, "Error", f"temperature input error!")
             return
         if self.LDDMPostTypeBox.currentText() == "FEP":
@@ -2970,6 +3002,7 @@ Standard Binding Free Energy:\n\
 LDDM result calculation failed! The error message is: \n\
 {e}\n",
             )
+            return
 
         QMessageBox.about(
             self,
@@ -2991,24 +3024,13 @@ Standard Binding Free Energy:\n\
         """
 
         def f():
-            if self.postPMFTypeBox.currentText() == "NAMD":
-                unit = "namd"
-            elif self.postPMFTypeBox.currentText() == "Gromacs":
-                unit = "gromacs"
-
-            if self.postTreatmentMainTabs.currentIndex() == 0:
-                jobType = "geometric"
-            elif self.postTreatmentMainTabs.currentIndex() == 1:
-                jobType = "alchemical"
-            elif self.postTreatmentMainTabs.currentIndex() == 2:
-                jobType = "LDDM"
-
-            if jobType == "geometric":
-                self._showGeometricResults(unit)
-            elif jobType == "alchemical":
-                self._showAlchemicalResults(unit)
-            elif jobType == "LDDM":
-                self._showLDDMResults(unit)
+            tab = self.postTreatmentMainTabs.currentIndex()
+            if tab == 0:
+                self._showGeometricResults(self.postPMFTypeBox.currentText().lower())
+            elif tab == 1:
+                self._showAlchemicalResults("namd")
+            elif tab == 2:
+                self._showLDDMResults("namd")
 
         return f
 
@@ -3060,47 +3082,27 @@ Standard Binding Free Energy:\n\
                 # check inputs
                 try:
                     float(self.temperatureLineEdit.text())
-                    stratification = [
-                        int(
-                            self.geometricAdvancedSettings.stratificationRMSDBoundLineEdit.text()
-                        ),
-                        int(
-                            self.geometricAdvancedSettings.stratificationThetaLineEdit.text()
-                        ),
-                        int(
-                            self.geometricAdvancedSettings.stratificationPhiLineEdit.text()
-                        ),
-                        int(
-                            self.geometricAdvancedSettings.stratificationPsiLineEdit.text()
-                        ),
-                        int(
-                            self.geometricAdvancedSettings.stratificationthetaLineEdit.text()
-                        ),
-                        int(
-                            self.geometricAdvancedSettings.stratificationphiLineEdit.text()
-                        ),
-                        int(
-                            self.geometricAdvancedSettings.stratificationRLineEdit.text()
-                        ),
-                        int(
-                            self.geometricAdvancedSettings.stratificationRMSDUnboundLineEdit.text()
-                        ),
-                    ]
-                    alchemicalStratification = [
-                        int(self.alchemicalAdvancedSettings.boundLigandLineEdit.text()),
-                        int(
-                            self.alchemicalAdvancedSettings.boundRestraintsLineEdit.text()
-                        ),
-                        int(
-                            self.alchemicalAdvancedSettings.unboundLigandLineEdit.text()
-                        ),
-                        int(
-                            self.alchemicalAdvancedSettings.unboundRestraintsLineEdit.text()
-                        ),
-                    ]
-                except:
+                    if self.selectStrategyCombobox.currentText() == "Geometrical":
+                        geo = self.geometricAdvancedSettings
+                        fields = [
+                            geo.stratificationRMSDBoundLineEdit,
+                            geo.stratificationThetaLineEdit,
+                            geo.stratificationPhiLineEdit,
+                            geo.stratificationPsiLineEdit,
+                            geo.stratificationthetaLineEdit,
+                            geo.stratificationphiLineEdit,
+                            geo.stratificationRLineEdit,
+                            geo.stratificationRMSDUnboundLineEdit,
+                        ]
+                    else:
+                        alc = self.alchemicalAdvancedSettings
+                        fields = [alc.boundLigandLineEdit, alc.boundRestraintsLineEdit,
+                                  alc.unboundLigandLineEdit, alc.unboundRestraintsLineEdit]
+                    # Retain the positional API without reading disabled fields.
+                    stratification = [int(field.text()) if field.isEnabled() else 1 for field in fields]
+                except ValueError:
                     QMessageBox.warning(
-                        self, "Error", f"Force constant or r* input error!"
+                        self, "Error", "Invalid temperature or window count."
                     )
                     return
 
@@ -3198,6 +3200,7 @@ experimental! Please always use the latest devel version of NAMD!\n",
                             float(
                                 self.geometricAdvancedSettings.timestepLineEdit.text()
                             ),
+                            selectionMembrane=self.geometricAdvancedSettings.membraneSelectionLineEdit.text(),
                         )
                     except fileParser.SelectionError:
                         QMessageBox.warning(
@@ -3258,7 +3261,7 @@ Unknown error! The error message is: \n\
                             float(self.temperatureLineEdit.text()),
                             self.selectProteinLineEdit.text(),
                             self.selectLigandLineEdit.text(),
-                            alchemicalStratification,
+                            stratification,
                             self.alchemicalAdvancedSettings.doubleWideCheckbox.isChecked(),
                             self.alchemicalAdvancedSettings.minBeforeSampleCheckbox.isChecked(),
                             self.alchemicalAdvancedSettings.memProCheckbox.isChecked(),
@@ -3435,14 +3438,12 @@ Unknown error!",
             # No GaWTM correction files found, read PMFs directly
             pmfs = [ploter.readPMF(item) for item in pmfFiles]
         else:
-            # GaWTM simulation: pair czar.pmf files with their corrections
-            (
-                paired,
-                unpaired_czar,
-                orphan_corrections,
-                other_files,
-                wrong_correction_files,
-            ) = ploter.pairGaWTMFiles(pmfFiles)
+            try:
+                result = ploter.pairGaWTMFiles(pmfFiles)
+            except ValueError as exc:
+                QMessageBox.warning(self, "Error", str(exc))
+                return None
+            paired, unpaired_czar, orphan_corrections, other_files, wrong_correction_files = result
 
             # Check for wrong correction file type first
             if wrong_correction_files:
@@ -3525,14 +3526,12 @@ Unknown error!",
             # No GaWTM correction files found, read History PMFs directly
             all_hist_pmfs = [ploter.readHistPMF(item) for item in pmfFiles]
         else:
-            # GaWTM simulation: pair hist.czar.pmf files with their corrections
-            (
-                paired,
-                unpaired_czar,
-                orphan_corrections,
-                other_files,
-                wrong_correction_files,
-            ) = ploter.pairGaWTMHistFiles(pmfFiles)
+            try:
+                result = ploter.pairGaWTMHistFiles(pmfFiles)
+            except ValueError as exc:
+                QMessageBox.warning(self, "Error", str(exc))
+                return None
+            paired, unpaired_czar, orphan_corrections, other_files, wrong_correction_files = result
 
             # Check for wrong correction file type first
             if wrong_correction_files:

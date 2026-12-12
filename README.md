@@ -37,16 +37,30 @@ Python 3.6+, PySide6, numpy, scipy, matplotlib, parmed, and MDAnalysis.<br>
 **Note: Since both NAMD and GROMACS have incorporated Colvars into their latest binaries, each release of BFEE3 corresponds to a specific version of NAMD/GROMACS. Please always use the corresponding or later versions of the MD engines for free-energy calculations!**
 
 ## Installation
-We suggest installing BFEE through conda. It is safer to install it in a new conda environment.<br>
+Choose either `bfee2` or `bfee3`. Both names install the same program. We recommend using a new conda environment:
+
+```bash
+conda create -n bfee -c conda-forge bfee3
+conda activate bfee
 ```
-conda create --name bfee   (optional)
-conda activate bfee        (optional)
-conda install -c conda-forge BFEE2
+
+Alternatively, in a Python virtual environment:
+
+```bash
+python -m pip install bfee3
 ```
+
+If you installed `bfee3` with pip before 3.2.3, uninstall the old alias **before** upgrading. The `BFEE3Gui.py` script now belongs to `bfee2`.
+
+```bash
+python -m pip uninstall bfee3
+python -m pip install --upgrade bfee3
+```
+
 **IMPORTANT: Please force numpy<2.3 when installing BFEE, because a recent update of numpy has broken ParmEd (https://github.com/ParmEd/ParmEd/issues/1406).**
 
 ## Usage
-Simply run BFEE2Gui.py in a terminal or PowerShell. On Microsoft Windows, you may need to use the absolute path.<br>
+From version 3.2.3, run either `BFEE2Gui.py` or `BFEE3Gui.py` in a terminal or PowerShell. Both launch the same GUI. The Python import name remains `BFEE2`. On Microsoft Windows, you may need to use the absolute path.<br>
 A step-by-step tutorial is provided [here](https://www.nature.com/articles/s41596-021-00676-1).<br>
 A tutorial on the new streamlined geometrical route is provided in the Supporting Information of [this paper](https://pubs.acs.org/doi/full/10.1021/acs.jcim.3c00487).<br>
 

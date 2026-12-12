@@ -39,6 +39,12 @@ def _numberAfterLabel(tokens, index, tokenLower, label):
     return None
 
 
+def _geometricRigid(filePathes):
+    if (filePathes[0] == '') != (filePathes[7] == ''):
+        raise ValueError('Provide both step 1 and step 8 PMFs, or omit both.')
+    return filePathes[0] == ''
+
+
 class postTreatment:
     """the post-treatment of BFEE outputs
     """
@@ -92,7 +98,7 @@ class postTreatment:
 
         Returns:
             tuple: (pmf_half, pmf_last) where each is np.array (float, 2*N): ((x0,x1,...), (y0,y1,...))
-                   pmf_half is the middle frame (N//2), pmf_last is the last frame.
+                   pmf_half is frame N//2 (first for two frames), pmf_last is the last frame.
                    If only one frame exists, pmf_half will be None.
         """
         # Read the file and parse multiple PMF blocks
@@ -135,7 +141,7 @@ class postTreatment:
         
         # Get the middle PMF block if there are at least 2 frames
         if len(pmf_blocks) >= 2:
-            mid_index = len(pmf_blocks) // 2
+            mid_index = 0 if len(pmf_blocks) == 2 else len(pmf_blocks) // 2
             mid_block = pmf_blocks[mid_index]
             pmf_half = np.array((mid_block[:, 0], mid_block[:, 1]))
         else:
@@ -308,10 +314,9 @@ class postTreatment:
         assert len(filePathes) == 8
 
         pmfs = []
-        rigid_ligand = False
+        rigid_ligand = _geometricRigid(filePathes)
         for index, path in enumerate(filePathes):
-            if (index == 0 or index == 7) and path == '':
-                rigid_ligand = True
+            if rigid_ligand and index in (0, 7):
                 pmfs.append(None)
             else:
                 pmfs.append(self._readPMF(path))
@@ -372,11 +377,10 @@ class postTreatment:
         # Parse History PMF files and extract middle and last frames
         pmfs_half = []  # Middle frames (for error estimation)
         pmfs_last = []  # Last frames (for final free energy)
-        rigid_ligand = False
-        
+        rigid_ligand = _geometricRigid(filePathes)
+
         for index, path in enumerate(filePathes):
-            if (index == 0 or index == 7) and path == '':
-                rigid_ligand = True
+            if rigid_ligand and index in (0, 7):
                 pmfs_half.append(None)
                 pmfs_last.append(None)
             else:
@@ -546,12 +550,7 @@ class postTreatment:
         Lambda = []
         dA_dLambda = []
 
-        # rigidLigand used to select 6 vs 7 CVs. Kept in the signature for
-        # compatibility; numCVs is now inferred from the log itself.
-        # if rigidLigand:
-        #     numCVs = 6
-        # else:
-        #     numCVs = 7
+        counts = []
 
         with open(filePath, 'r', encoding='utf-8') as fepoutFile:
             for line in fepoutFile.readlines():
@@ -572,36 +571,32 @@ class postTreatment:
                     if parsedLambda is not None:
                         lambdaValue = parsedLambda
 
-                if lambdaValue is None or dA_dLambdaValue is None:
+                if dA_dLambdaValue is None:
+                    if any(t.lower().startswith('da/dlambda=') for t in splitedLine):
+                        raise ValueError('Missing TI derivative')
                     continue
-                Lambda.append(lambdaValue)
-                dA_dLambda.append(dA_dLambdaValue)
-                
-        # Multiple CVs at the same lambda (step 2) print one dA/dLambda row each.
-        # Infer numCVs from the first run of identical lambda values.
-        if Lambda[0] == Lambda[1]:
-            numCVs = 1
-            while numCVs < len(Lambda) and Lambda[numCVs] == Lambda[0]:
-                numCVs += 1
+                if lambdaValue is None or not all(map(math.isfinite, (lambdaValue, dA_dLambdaValue))):
+                    raise ValueError('Invalid TI row')
+                # Sum consecutive CV rows; every lambda must have the same count.
+                if not Lambda or lambdaValue != Lambda[-1]:
+                    Lambda.append(lambdaValue)
+                    dA_dLambda.append(0.0)
+                    counts.append(0)
+                dA_dLambda[-1] += dA_dLambdaValue
+                counts[-1] += 1
 
-            correctedLambda = []
-            correctedDA_dLambda = []
-            
-            for i in range(0, len(Lambda), numCVs):
-                correctedLambda.append(Lambda[i])
-                totalDA_dLambda = 0
-                for j in range(numCVs):
-                    totalDA_dLambda += dA_dLambda[i+j]
-                correctedDA_dLambda.append(totalDA_dLambda)
-            
-            Lambda = correctedLambda
-            dA_dLambda = correctedDA_dLambda
+        if len(Lambda) < 2 or len(set(counts)) != 1:
+            raise ValueError('Incomplete TI log: need at least two lambda groups with equal CV counts')
         
         if Lambda[0] > Lambda[1]:
             Lambda.reverse()
             dA_dLambda.reverse()
 
+        # Right endpoints only: no interval precedes the first point.
+        dA_dLambda[0] = 0.0
         for i in range(1, len(Lambda)):
+            if Lambda[i] <= Lambda[i-1]:
+                raise ValueError('TI lambda groups must be monotonic')
             dA_dLambda[i] = (Lambda[i] - Lambda[i-1]) * dA_dLambda[i]
         
         return np.array((Lambda, np.cumsum(dA_dLambda)))
@@ -622,14 +617,17 @@ class postTreatment:
             _, freeEnergyProfile = self._fepoutFile(filePath)
 
         if fileType == 'log':
-            _, freeEnergyProfile = self._tiLogFile(filePath, rigidLigand)
+            lambdas, freeEnergyProfile = self._tiLogFile(filePath, rigidLigand)
+            if lambdas[0] != 0 or lambdas[-1] != 1:
+                raise ValueError(f'Binding calculations require a complete TI path from 0 to 1: {filePath}')
 
         return freeEnergyProfile[-1]
     
-    def alchemicalFreeEnergy(self, forwardFilePath, backwardFilePath = '', temperature = 300, jobType = 'fep'):
+    def alchemicalFreeEnergy(self, forwardFilePath, backwardFilePath = '', temperature = 300, jobType = 'fep', *, forBinding=False):
         """ parse a pair of fepout file, or a single double-wide file using the py_bar library
 
         Args:
+            forBinding (bool): require a complete path and report its 0 to 1 contribution.
             forwardFilePath (str): path to the forward fepout file
             backwardFilePath (str): path to the backward fepout file. Empty string
                                     corresponds to a double-wide simulation
@@ -640,6 +638,14 @@ class postTreatment:
             tuple[float, float]: free-energy change, error
         """
         window, deltaU = py_bar.NAMDParser(forwardFilePath, backwardFilePath).get_data()
+        direction = 1
+        if forBinding:
+            # Double-wide files from the BFEE template run from 1 to 0.
+            # Standalone window analysis retains the native direction.
+            start, end = window[0][0], window[-1][1]
+            if {start, end} != {0.0, 1.0}:
+                raise ValueError('Binding calculations require a complete FEP path between 0 and 1')
+            direction = 1 if start < end else -1
         analyzer = py_bar.FEPAnalyzer(window, deltaU, temperature)
         
         if jobType == 'bar':
@@ -647,7 +653,7 @@ class postTreatment:
         else:
             result = analyzer.FEP_free_energy()
 
-        freeEnergy = np.sum(result[1])
+        freeEnergy = direction * np.sum(result[1])
         error = np.sqrt(np.sum(np.power(result[2], 2)))
         
         return freeEnergy, error
@@ -669,50 +675,10 @@ class postTreatment:
         Returns:
             tuple[float, float]: free-energy change, error
         """
-        # Read the file and parse multiple PMF blocks
-        pmf_blocks = []
-        current_block = []
-        
-        with open(PMFfile, 'r', encoding='utf-8') as f:
-            for line in f:
-                line = line.strip()
-                # Skip empty lines
-                if not line:
-                    continue
-                # Comment lines starting with '#' indicate a new block or metadata
-                if line.startswith('#'):
-                    # Save the previous block if it has data
-                    if current_block:
-                        pmf_blocks.append(np.array(current_block))
-                        current_block = []
-                    continue
-                # Parse data lines
-                try:
-                    parts = line.split()
-                    if len(parts) >= 2:
-                        lambda_val = float(parts[0])
-                        free_energy = float(parts[1])
-                        current_block.append([lambda_val, free_energy])
-                except ValueError:
-                    continue
-        
-        # Don't forget the last block
-        if current_block:
-            pmf_blocks.append(np.array(current_block))
-        
-        if len(pmf_blocks) == 0:
-            raise ValueError(f"No valid PMF data found in {PMFfile}")
-        
-        # Get the last PMF block for the final free energy
-        last_block = pmf_blocks[-1]
-        G_end = last_block[-1, 1] - last_block[0, 1]
-        
-        # Calculate error using extrapolation from the middle time point
-        if len(pmf_blocks) >= 2:
-            # Find the middle block (half-time)
-            mid_index = len(pmf_blocks) // 2
-            mid_block = pmf_blocks[mid_index]
-            G_half = mid_block[-1, 1] - mid_block[0, 1]
+        mid_block, last_block = self._readHistPMF(PMFfile)
+        G_end = last_block[1, -1] - last_block[1, 0]
+        if mid_block is not None:
+            G_half = mid_block[1, -1] - mid_block[1, 0]
             
             # Error estimation: std([G_1/2, 2*G_end - G_1/2])
             error = np.std([G_half, 2 * G_end - G_half])
@@ -722,7 +688,7 @@ class postTreatment:
         
         return G_end, error
 
-    def alchemicalBindingFreeEnergy(self, filePathes, parameters, temperature = 300, jobType = 'fep', rigidLigand = False):
+    def alchemicalBindingFreeEnergy(self, filePathes, parameters, temperature = 300, jobType = 'fep', rigidLigand = None):
         """calculate binding free energy for alchemical route
 
         Args:
@@ -732,7 +698,7 @@ class postTreatment:
             temperature (float): temperature of the simulation
             jobType (str, optional): Type of the post-treatment method. 'fep', 'bar' or 'pmf'. 
                                       Defaults to 'fep'.
-            rigidLigand (bool): whether dealing with a rigid ligand. Default to False.
+            rigidLigand (bool): if omitted, infer rigidity from missing step 4 for legacy callers.
 
         Returns:
             tuple:
@@ -743,9 +709,11 @@ class postTreatment:
         assert len(parameters) == 9
         assert len(filePathes) == 8
 
-        rigid_ligand = False
-        if (filePathes[6] == ''):
-            rigid_ligand = True
+        rigid_ligand = (filePathes[6] == '') if rigidLigand is None else rigidLigand
+        if rigid_ligand:
+            filePathes = list(filePathes[:6]) + ['', '']
+        elif not filePathes[6]:
+            raise ValueError('Flexible ligands require the step 4 forward log')
 
         # get free energies from fep outputs
         freeEnergies = []
@@ -756,7 +724,7 @@ class postTreatment:
                     freeEnergies.append(None)
                     #freeEnergies.append(self._alchemicalFepoutFile(filePathes[i], 'fepout'))
                 else:
-                    freeEnergies.append(self._alchemicalFepoutFile(filePathes[i], 'log', rigidLigand))
+                    freeEnergies.append(self._alchemicalFepoutFile(filePathes[i], 'log', rigid_ligand))
             else:
                 # backward file can be empty
                 freeEnergies.append(None)
@@ -767,7 +735,7 @@ class postTreatment:
         if jobType == 'pmf':
             contributions[0], errors[0] = self.alchemicalFreeEnergyPMF(filePathes[0])
         else:
-            contributions[0], errors[0] = self.alchemicalFreeEnergy(filePathes[0], filePathes[1], temperature, jobType)
+            contributions[0], errors[0] = self.alchemicalFreeEnergy(filePathes[0], filePathes[1], temperature, jobType, forBinding=True)
 
         if freeEnergies[3] is not None:
             contributions[1] = -(freeEnergies[2] + freeEnergies[3]) / 2
@@ -779,7 +747,7 @@ class postTreatment:
         if jobType == 'pmf':
             contributions[2], errors[2] = self.alchemicalFreeEnergyPMF(filePathes[4])
         else:
-            contributions[2], errors[2] = self.alchemicalFreeEnergy(filePathes[4], filePathes[5], temperature, jobType)
+            contributions[2], errors[2] = self.alchemicalFreeEnergy(filePathes[4], filePathes[5], temperature, jobType, forBinding=True)
         contributions[2] = -contributions[2]
 
         if not rigid_ligand:
@@ -902,22 +870,11 @@ class postTreatment:
         Returns:
             Tuple[float, float]: free-energy contribution and the error of decoupling the molecule
         """
-        window, deltaU = py_bar.NAMDParser(fepout_path).get_data()
-        b = py_bar.FEPAnalyzer(window, deltaU, temperature)
-
-        if jobtype == 'fep':
-            result = b.FEP_free_energy()
-        else:
-            result = b.BAR_free_energy(block_size=50, n_bootstrap=20)
-
-        # convergence file
-        #windows = b.Window_boundaries()
-        #with open(fepout_path + "convergence.data", "w") as convergence_file:
-        #    convergence_file.write(f"    lambda      dA      stdev_A   \n")
-        #    for window, dA, stdA in zip(windows, result_fep[1], result_fep[2]):
-        #        convergence_file.write(f" {window}      {dA:.4f}      {stdA:.4f}   \n")
-
-        return np.sum(result[1]), np.sqrt(np.sum(np.power(result[2], 2)))
+        # The LDDM free-state contribution is defined in the 1 to 0 direction.
+        energy, error = self.alchemicalFreeEnergy(
+            fepout_path, '', temperature, jobtype, forBinding=True
+        )
+        return -energy, error
     
     def LDDMBindingFreeEnergy(
             self, 

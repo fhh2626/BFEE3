@@ -109,53 +109,58 @@ def pairGaWTMFiles(pmfFiles):
             other_files: list of other PMF files
             wrong_correction_files: list of .reweightamd1.reweight.pmf files (wrong type)
     """
-    # Separate czar.pmf files and correction files
-    czar_files = {}  # baseName -> filePath
-    czar_file_candidates = {}  # baseName -> list of candidate base names for matching
-    correction_files = {}  # baseName -> filePath
-    other_files = []  # files that are neither
-    wrong_correction_files = []  # .reweightamd1.reweight.pmf files (wrong type)
-    
-    for filePath in pmfFiles:
-        fileName = pathlib.Path(filePath).name
-        if fileName.endswith('.reweightamd1.cumulant.pmf'):
-            baseName = getGaWTMBaseName(filePath)
-            correction_files[baseName] = filePath
-        elif fileName.endswith('.reweightamd1.reweight.pmf'):
-            # Wrong correction file type
-            wrong_correction_files.append(filePath)
-        elif fileName.endswith('.czar.pmf'):
-            baseName = getGaWTMBaseName(filePath)
-            czar_files[baseName] = filePath
-            czar_file_candidates[baseName] = getGaWTMBaseNames(filePath)
+    return _pairGaWTM(pmfFiles, history=False)
+
+
+def _pairGaWTM(paths, history):
+    names = getGaWTMHistBaseNames if history else getGaWTMBaseNames
+    base = getGaWTMHistBaseName if history else getGaWTMBaseName
+    czars, corrections, other, wrong = {}, {}, [], []
+    for path in paths:
+        file = pathlib.Path(path)
+        hist = history and file.name.endswith('.reweightamd1.cumulant.hist.pmf')
+        if hist or file.name.endswith('.reweightamd1.cumulant.pmf'):
+            key = (file.absolute().parent, base(path))
+            # Prefer a history correction over its single-frame fallback locally.
+            if hist or key not in corrections:
+                corrections[key] = (path, hist) if history else (path,)
+        elif file.name.endswith('.reweightamd1.reweight.pmf') or (
+                history and file.name.endswith('.reweightamd1.reweight.hist.pmf')):
+            wrong.append(path)
+        elif file.name.endswith('.hist.czar.pmf' if history else '.czar.pmf'):
+            czars[path] = names(path)
         else:
-            other_files.append(filePath)
-    
-    # Pair files by base name (with flexible matching)
-    paired = []
-    unpaired_czar = []
-    matched_corrections = set()  # Track which correction files have been matched
-    
-    for baseName, czarPath in czar_files.items():
-        # Try all candidate base names for this czar file
-        candidates = czar_file_candidates.get(baseName, [baseName])
-        matched = False
-        for candidate in candidates:
-            if candidate in correction_files:
-                paired.append((czarPath, correction_files[candidate]))
-                matched_corrections.add(candidate)
-                matched = True
+            other.append(path)
+
+    # Reserve local matches first, including the .abfN fallback. Different
+    # .abfN names may share a correction as before, but duplicate names may not.
+    matches = {}
+    for path, candidates in czars.items():
+        directory = pathlib.Path(path).absolute().parent
+        for name in candidates:
+            if (directory, name) in corrections:
+                matches[path] = (directory, name)
                 break
-        if not matched:
-            unpaired_czar.append(czarPath)
-    
-    # Find orphan correction files (correction without czar.pmf)
-    orphan_corrections = []
-    for baseName, corrPath in correction_files.items():
-        if baseName not in matched_corrections:
-            orphan_corrections.append(corrPath)
-    
-    return paired, unpaired_czar, orphan_corrections, other_files, wrong_correction_files
+    local = set(matches.values())
+    claimed = set()
+    for path, candidates in czars.items():
+        if path in matches:
+            continue
+        for name in candidates:
+            options = [key for key in corrections if key[1] == name and key not in local]
+            if not options:
+                continue
+            if len(options) != 1 or candidates[0] in claimed:
+                raise ValueError(f'Ambiguous GaWTM correction for {path}; select matching files by directory.')
+            claimed.add(candidates[0])
+            matches[path] = options[0]
+            break
+
+    used = set(matches.values())
+    paired = [(p, *corrections[matches[p]]) for p in czars if p in matches]
+    unpaired = [p for p in czars if p not in matches]
+    orphan = [value[0] for key, value in corrections.items() if key not in used]
+    return paired, unpaired, orphan, other, wrong
 
 def correctGaWTM(pmfFile, correctionFile=None):
     """read a 1D namd PMF file and correct it using cumulant.pmf file
@@ -345,58 +350,7 @@ def pairGaWTMHistFiles(pmfFiles):
         hist.czar.pmf files, orphan correction files, other PMF files, and
         wrong .reweightamd1.reweight.pmf correction files.
     """
-    czar_files = {}  # baseName -> filePath
-    czar_file_candidates = {}  # baseName -> list of candidate base names for matching
-    correction_files = {}  # baseName -> (filePath, is_hist_correction)
-    other_files = []
-    wrong_correction_files = []  # .reweightamd1.reweight.pmf files (wrong type)
-    
-    for filePath in pmfFiles:
-        fileName = pathlib.Path(filePath).name
-        if fileName.endswith('.reweightamd1.cumulant.hist.pmf'):
-            baseName = getGaWTMHistBaseName(filePath)
-            correction_files[baseName] = (filePath, True)
-        elif fileName.endswith('.reweightamd1.cumulant.pmf'):
-            baseName = getGaWTMHistBaseName(filePath)
-            # Only add if not already have a hist correction (prefer hist over single-frame)
-            if baseName not in correction_files:
-                correction_files[baseName] = (filePath, False)
-        elif fileName.endswith('.reweightamd1.reweight.hist.pmf') or \
-             fileName.endswith('.reweightamd1.reweight.pmf'):
-            # Wrong correction file type
-            wrong_correction_files.append(filePath)
-        elif fileName.endswith('.hist.czar.pmf'):
-            baseName = getGaWTMHistBaseName(filePath)
-            czar_files[baseName] = filePath
-            czar_file_candidates[baseName] = getGaWTMHistBaseNames(filePath)
-        else:
-            other_files.append(filePath)
-    
-    # Pair files by base name (with flexible matching)
-    paired = []
-    unpaired_czar = []
-    matched_corrections = set()  # Track which correction files have been matched
-    
-    for baseName, czarPath in czar_files.items():
-        # Try all candidate base names for this czar file
-        candidates = czar_file_candidates.get(baseName, [baseName])
-        matched = False
-        for candidate in candidates:
-            if candidate in correction_files:
-                corrPath, is_hist = correction_files[candidate]
-                paired.append((czarPath, corrPath, is_hist))
-                matched_corrections.add(candidate)
-                matched = True
-                break
-        if not matched:
-            unpaired_czar.append(czarPath)
-    
-    orphan_corrections = []
-    for baseName, (corrPath, _) in correction_files.items():
-        if baseName not in matched_corrections:
-            orphan_corrections.append(corrPath)
-    
-    return paired, unpaired_czar, orphan_corrections, other_files, wrong_correction_files
+    return _pairGaWTM(pmfFiles, history=True)
 
 def readHistPMF(histPmfFile):
     """Read a History PMF file and return a list of PMF frames.
@@ -692,9 +646,9 @@ def readFrame(input):
     while True:
         line = input.readline()
         
-        # end of file
+        # A final frame need not end with a blank line.
         if not line:
-            return False
+            return calcRMSD(G) if G else False
             
         splitedLine = line.strip().split()
         if splitedLine == []:

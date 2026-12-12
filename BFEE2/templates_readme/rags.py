@@ -252,7 +252,8 @@ Rules:
 - "bfee_schema" must be "skills-v1".
 - Allowed skill names are: "protein_protein_geometric", "protein_ligand_geometric", "protein_ligand_alchemical", "protein_ligand_lddm", "set_common_fields", and "apply_overrides".
 - Allowed keys for "set_common_fields" are: "select_protein", "select_ligand", and "temperature".
-- Allowed keys for "apply_overrides" are: "force_field", "consider_rmsd_cv", "use_gawtm", "use_cudasoa", "pin_down_protein", "use_quaternion_cv", "reflecting_boundary", "double_wide", "re_equilibration", "use_wtm_lambda_abf", "use_lddm", "membrane_protein", "opls_mixing_rule", "timestep", "parallel_runs", and "neutralize_ligand_only".
+- Allowed keys for "apply_overrides" are: "force_field", "consider_rmsd_cv", "use_gawtm", "use_cudasoa", "pin_down_protein", "use_quaternion_cv", "reflecting_boundary", "double_wide", "re_equilibration", "use_wtm_lambda_abf", "use_lddm", "membrane_protein", "select_membrane", "opls_mixing_rule", "timestep", "parallel_runs", and "neutralize_ligand_only".
+- For Amber geometrical membrane systems with RMSD, use "select_membrane" for the user's MDAnalysis membrane selection. Do not guess lipid names. "neutralize_ligand_only" is for CHARMM only.
 - If no automatic action is needed, do not output a JSON block.
 """
 
