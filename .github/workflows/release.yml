@@ -1,0 +1,158 @@
+name: Release BFEE
+
+on:
+  release:
+    types: [released]
+  workflow_dispatch: # Build and test only. Never publish a manual run.
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bfee-release-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and test both distributions
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      QT_QPA_PLATFORM: offscreen
+      MPLBACKEND: Agg
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require a release commit from main
+        if: github.event_name == 'release'
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Build wheels from the two source distributions
+        run: |
+          python -m pip install build twine
+          python -m build --outdir "$GITHUB_WORKSPACE/dist/bfee2" .
+          python -m build --outdir "$GITHUB_WORKSPACE/dist/bfee3" alias/bfee3
+          python -m twine check --strict dist/*/*
+      - name: Check release identity and package contents
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: python .github/scripts/check_release.py
+      - name: Test the installed wheels outside the source tree
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0
+          python -m venv "$RUNNER_TEMP/bfee"
+          source "$RUNNER_TEMP/bfee/bin/activate"
+          python -m pip install dist/bfee2/*.whl dist/bfee3/*.whl
+          python -m pip check
+          cd "$RUNNER_TEMP"
+          python -I - <<'PY'
+          import os, runpy, sys, sysconfig, unittest
+          from pathlib import Path
+          from unittest.mock import patch
+          import BFEE2
+          from BFEE2 import launcher
+
+          assert Path(BFEE2.__file__).is_relative_to(sys.prefix), BFEE2.__file__
+          for name in ('BFEE2Gui.py', 'BFEE3Gui.py'):
+              script = Path(sysconfig.get_path('scripts')) / name
+              assert script.is_file() and os.access(script, os.X_OK), script
+              with patch.object(launcher, 'main', autospec=True, return_value=0) as main:
+                  try:
+                      runpy.run_path(str(script), run_name='__main__')
+                  except SystemExit as exc:
+                      if exc.code not in (0, None):
+                          raise
+                  main.assert_called_once_with()
+
+          # Keep the installed package ahead of the checkout used by unitTest.commonTools.
+          root = os.environ['GITHUB_WORKSPACE']
+          sys.path.append(root)
+          suite = unittest.defaultTestLoader.discover(os.path.join(root, 'unitTest'))
+          result = unittest.TextTestRunner().run(suite)
+          sys.exit(not result.testsRun or not result.wasSuccessful() or bool(result.skipped))
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bfee-distributions
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-bfee2:
+    name: Publish bfee2 to PyPI
+    env:
+      PROJECT: bfee2
+    needs: build
+    if: github.repository == 'fhh2626/BFEE3' && github.event_name == 'release' && !github.event.release.prerelease
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - &download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bfee-distributions
+          path: dist
+      - &prepare
+        name: Only upload missing files from this build
+        id: prepare
+        run: |
+          python3 -I - <<'PY'
+          import hashlib, json, os, shutil, urllib.error, urllib.request
+          from pathlib import Path
+
+          project = os.environ['PROJECT']
+          version = os.environ['GITHUB_REF_NAME'].removeprefix('v')
+          try:
+              with urllib.request.urlopen(f'https://pypi.org/pypi/{project}/{version}/json', timeout=30) as response:
+                  files = json.load(response)['urls']
+          except urllib.error.HTTPError as error:
+              if error.code != 404:
+                  raise
+              files = []
+          existing = {f['filename']: f['digests']['sha256'] for f in files}
+          pending = Path('pending')
+          pending.mkdir()
+          local = {p.name: p for p in (Path('dist') / project).iterdir()}
+          if len(local) != 2 or existing.keys() - local.keys() or any(f['yanked'] for f in files):
+              raise SystemExit('Unexpected or yanked distribution. Check the release manually.')
+          for name, path in local.items():
+              if name not in existing:
+                  shutil.copyfile(path, pending / name)
+              elif hashlib.sha256(path.read_bytes()).hexdigest() != existing[name]:
+                  raise SystemExit(f'{name} already exists with a different SHA256')
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+              print(f'count={len(local) - len(existing)}', file=out)
+          PY
+      - &publish
+        if: steps.prepare.outputs.count != '0'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: pending/
+
+  publish-bfee3:
+    name: Publish the bfee3 alias to PyPI
+    env:
+      PROJECT: bfee3
+    needs: publish-bfee2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - *download
+      - *prepare
+      - *publish
+      - name: Report the asynchronous conda-forge handoff
+        run: |
+          echo 'PyPI uploads complete. The conda-forge bot watches the bfee2 sdist for both outputs.' >> "$GITHUB_STEP_SUMMARY"
+          echo '[Version PRs](https://github.com/conda-forge/bfee2-feedstock/pulls) | [Conda builds](https://github.com/conda-forge/bfee2-feedstock/actions)' >> "$GITHUB_STEP_SUMMARY"
