@@ -494,6 +494,9 @@ class FEPAnalyzer:
             Tuple[List[Tuple[float, float]], List[NDArray], List[NDArray]]: window boundaries, free energies and errors
         """
         
+        # Reject interrupted windows before entering the iterative estimator.
+        for samples in self._deltaU_data:
+            self._check_BAR_samples(samples, block_size)
         free_energies = []
         errors = []
         for i in range(len(self._windows)):
@@ -540,6 +543,16 @@ class FEPAnalyzer:
         
         return dA
     
+    @staticmethod
+    def _check_BAR_samples(deltaU, block_size):
+        forward_size, backward_size = map(len, deltaU)
+        if min(forward_size, backward_size) <= block_size:
+            raise RuntimeError(
+                f'Insufficient samples for BAR bootstrap: each direction needs more than '
+                f'{block_size} samples (forward: {forward_size}, backward: {backward_size}).'
+            )
+        return forward_size, backward_size
+
     def _BAR_error_estimator(
         self, 
         deltaU: Tuple[NDArray, NDArray], 
@@ -560,12 +573,9 @@ class FEPAnalyzer:
             float: error of the free-energy estimator
         """
         
-        forward_size = len(deltaU[0])
-        backward_size = len(deltaU[1])
-        bootstrap_samples = int(np.max((forward_size, backward_size)) / block_size)
-        
-        if bootstrap_samples < 1:
-            raise RuntimeError('Error! block_size larger than sample size!')
+        # Production runs normally yield many more samples than one block.
+        forward_size, backward_size = self._check_BAR_samples(deltaU, block_size)
+        bootstrap_samples = max(forward_size, backward_size) // block_size
         
         # block bootstrap
         estimates = np.zeros(n_bootstrap)

@@ -11,7 +11,7 @@ import numpy as np
 from BFEE2.commonTools.fileParser import fileParser, validBox, amberToGromacs
 from BFEE2.inputGenerator import inputGenerator, _validateInputs, _writeLigandXYZ
 from BFEE2.templates_gromacs.BFEEGromacs import (
-    BFEEGromacs, _copyIncludes, scanGromacsTopologyInclude,
+    BFEEGromacs, _copyIncludes, generateShellScript, scanGromacsTopologyInclude,
 )
 
 
@@ -21,6 +21,85 @@ class InputGenerationTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.generator = inputGenerator()
+
+    @unittest.skipUnless(shutil.which('sh'), 'Requires a POSIX shell')
+    def test_gromacs_shell_paths(self):
+        templates = Path(__file__).resolve().parents[1] / 'BFEE2' / 'templates_gromacs'
+        paths = dict(MDP_FILE_TEMPLATE='run parameters.mdp', GRO_FILE_TEMPLATE="my ligand's $box.gro",
+                     TOP_FILE_TEMPLATE='my complex.top', COLVARS_INPUT_TEMPLATE='my colvars.dat',
+                     MIN_MDP_FILE_TEMPLATE='min parameters.mdp', BOX_MODIFIED_GRO_TEMPLATE='large box.gro',
+                     MODIFIED_TOP_TEMPLATE='new complex.top', MODIFIED_GRO_TEMPLATE='new complex.gro')
+        work = self.root / 'stage with spaces'
+        work.mkdir()
+        (work / paths['TOP_FILE_TEMPLATE']).write_text('topology')
+        shutil.copy(templates / 'find_min_max.awk', work)
+        pmfs = []
+        for i in range(2, 7):
+            name = f'{i:03d} stage'
+            paths[f'BASENAME_{i:03d}'] = name
+            pmf = self.root / name / 'output' / f'{name}.out.abf1.czar.pmf'
+            pmf.parent.mkdir(parents=True)
+            pmf.write_text(f'# 1\n# 0 1 2 0\n\n0 5\n{-i} -2\n')
+            pmfs.append(pmf)
+        # Record each argument on its own line without running a simulation.
+        shell = '''gmx_mpi() {
+    printf 'arg:%s\\n' "$@"
+    if [ "$1" = grompp ] && [ "$3" = "$MDP_FILE" ]; then
+        cp 'my colvars.dat' at_grompp.dat
+    fi
+}
+. ./generate.sh
+'''
+        for template in sorted(templates.glob('*.generate_tpr_sh.template')):
+            with self.subTest(template=template.name):
+                stage = template.name.split('.')[0]
+                colvars = (templates / f'{stage}.colvars.template').read_text()
+                config = work / paths['COLVARS_INPUT_TEMPLATE']
+                config.write_text(colvars)
+                snapshot = work / 'at_grompp.dat'
+                snapshot.unlink(missing_ok=True)
+                generateShellScript(template.read_text(), str(work / 'generate'), **paths,
+                                    NEW_BOX_X_TEMPLATE=3, NEW_BOX_Y_TEMPLATE=4, NEW_BOX_Z_TEMPLATE=5)
+                command = [shutil.which('sh'), '-c', shell]
+                output = subprocess.check_output(command, cwd=work, universal_newlines=True)
+                expected = colvars
+                for i in range(2, 7):
+                    expected = expected.replace(f'{i:03d}_pmf_argmin', f'{-i:.7f}')
+                self.assertEqual(snapshot.read_text().split(), expected.split())
+                failed = subprocess.run([shutil.which('sh'), '-c',
+                                         'gmx_mpi() { return 7; }; . ./generate.sh'],
+                                        cwd=work, capture_output=True)
+                self.assertEqual(failed.returncode, 7)
+                self.assertNotIn(b'You can now run', failed.stdout)
+                if stage == '003':
+                    pmfs[0].write_text('0 2\n-9 -1\n')
+                    subprocess.check_output(command, cwd=work)
+                    self.assertIn('-9.0000000', snapshot.read_text())
+                    previous = config.read_bytes()
+                    snapshot.unlink()
+                    for bad in (None, '', '# 1\n', '# 0 1 3 0\n0 1\n1 2\n', '0 NaN\n',
+                                '# 0 1 2 0\n0.5 1\n1.5 NaN -2\n'):
+                        if bad is None:
+                            pmfs[0].unlink()
+                        else:
+                            pmfs[0].write_text(bad)
+                        result = subprocess.run(command, cwd=work, capture_output=True)
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertFalse(snapshot.exists())
+                        self.assertEqual(config.read_bytes(), previous)
+                    pmfs[0].write_text('0 5\n-2 -2\n')
+                args = [s[4:] for s in output.splitlines() if s.startswith('arg:')]
+                self.assertIn(paths['GRO_FILE_TEMPLATE'], args)
+                self.assertIn(paths['MDP_FILE_TEMPLATE'], args)
+                if stage == '000':
+                    self.assertEqual(args[args.index('-po') + 1], work.name + '.new.mdp')
+                if template.name.startswith('007_eq.'):
+                    self.assertEqual((work / paths['MODIFIED_TOP_TEMPLATE']).read_text(), 'topology')
+                    for key in ('MODIFIED_TOP_TEMPLATE', 'MODIFIED_GRO_TEMPLATE',
+                                'MIN_MDP_FILE_TEMPLATE', 'BOX_MODIFIED_GRO_TEMPLATE'):
+                        self.assertIn(paths[key], args)
+                else:
+                    self.assertIn(paths['TOP_FILE_TEMPLATE'], args)
 
     def test_preflight(self):
         gen = self.generator
@@ -44,6 +123,62 @@ class InputGenerationTests(unittest.TestCase):
                         userProvidedPullingCoor='large.pdb')
         self.assertFalse((self.root / 'BFEE').exists())
         _validateInputs('amber', [], [1, 1, 1, 0], [True, True, True, False])
+
+    def test_amber_compound_strip_and_alchemical_instructions(self):
+        golden = Path(__file__).with_name('golden')
+        top, pdb = (str(golden / name) for name in ('system.parm7', 'system.pdb'))
+        for mode, selection, mask, count in [('lambdaABF', 'resname ALA and name CA', ':1', 14),
+                                              ('fep_doubleWide', 'resname ALA or resname LIP', ':1,2,5', 10)]:
+            with self.subTest(mode=mode):
+                folder = self.root / mode
+                folder.mkdir()
+                self.generator.generateNAMDAlchemicalFiles(
+                    str(folder), top, pdb, 'amber', [], 300, selection, 'index 7:9',
+                    useLambdaABF=mode == 'lambdaABF', doubleWide=mode != 'lambdaABF', reEq=True)
+                out = folder / 'BFEE'
+                self.assertIn(f'strip {mask} ', (out / '002.3.1_removeProtein.cpptraj').read_text())
+                for name in ('ligandOnly.pdb', 'fep_ligandOnly.pdb'):
+                    self.assertEqual(len(fileParser(str(out / name)).uObject.atoms), count)
+                ndx = (out / 'ligandOnly.ndx').read_text().split(']')[1].split()
+                self.assertEqual(ndx, ['6', '8'] if mask == ':1' else ['4', '6'])
+                readme = (out / 'Readme.txt').read_text()
+                for name in ('000_eq/000.1_eq2_re-eq.conf', f'001_MoleculeBound/001_{mode}.conf',
+                             f'003_MoleculeUnbound/003_{mode}.conf'):
+                    self.assertIn(name, readme)
+                    self.assertTrue((out / name).is_file())
+
+    def test_amber_step8_remaps_ligand_indices(self):
+        golden = Path(__file__).with_name('golden')
+        top, pdb = (str(golden / name) for name in ('system.parm7', 'system.pdb'))
+        self.generator.generateNAMDGeometricFiles(
+            str(self.root), top, pdb, 'amber', [], 300, 'resname ALA and name CA', 'index 7:9',
+            userProvidedPullingTop=top, userProvidedPullingCoor=pdb)
+        out = self.root / 'BFEE/008_RMSDUnbound'
+        self.assertIn('strip :1 ', (out / '008.0.1_removeProtein.cpptraj').read_text())
+        atoms = fileParser(str(out / 'ligandOnly.pdb')).uObject.atoms
+        self.assertNotIn('ALA', atoms.resnames)
+        self.assertEqual((out / 'ligandOnly.ndx').read_text().split(']')[1].split(), ['6', '8'])
+
+    def test_lddm_overrides_incompatible_options(self):
+        golden = Path(__file__).with_name('golden')
+        top, pdb = (str(golden / name) for name in ('system.parm7', 'system.pdb'))
+        conflicts = dict(doubleWide=False, reEq=False, considerRMSDCV=True,
+                         useLambdaABF=True, minBeforeSample=True, stratification=[4, 0, 6, 0])
+        for case, options in [('defaults', {}), ('conflicts', conflicts)]:
+            with self.subTest(case=case):
+                folder = self.root / case
+                folder.mkdir()
+                self.generator.generateNAMDAlchemicalFiles(
+                    str(folder), top, pdb, 'amber', [], 300, 'resname ALA', 'resname LIG',
+                    useLDDM=True, **options)
+                out = folder / 'BFEE'
+                self.assertTrue((out / '000_eq/000.1_eq2_re-eq.conf').is_file())
+                self.assertTrue((out / '000_eq/colvars2.in').is_file())
+                bound = out / '001_MoleculeBound/001_fep_doubleWide.conf'
+                self.assertIn('source ./fep_lddm.tcl', bound.read_text())
+                self.assertTrue((out / '003_MoleculeUnbound/003_fep_doubleWide.conf').is_file())
+                self.assertFalse((out / '002_RestraintBound').exists())
+                self.assertFalse((out / '004_RestraintUnbound').exists())
 
     def amber_membrane_files(self):
         import parmed as pmd
@@ -387,6 +522,17 @@ class InputGenerationTests(unittest.TestCase):
                     timestep=dt, MDEngine='gromacs')
             self.assertFalse((self.root / 'BFEE').exists())
 
+    def test_gromacs_harmonic_force_constants(self):
+        harmonic = self.generator.cTemplate.cvHarmonicTemplate
+        for cv in ('eulerTheta', 'eulerPhi', 'eulerPsi', 'polarTheta', 'polarPhi'):
+            with self.subTest(cv=cv):
+                block = harmonic(cv, 0.1, 0, unit='gromacs')
+                self.assertRegex(block, r'forceConstant\s+0\.4184\s')
+                self.assertRegex(harmonic(cv, 0.1, 0), r'forceConstant\s+0\.1\s')
+        for cv in ('RMSD', 'r'):
+            with self.subTest(cv=cv):
+                self.assertRegex(harmonic(cv, 10, 0, unit='gromacs'), r'forceConstant\s+4184\.0\s')
+
     def test_mdp_timestep(self):
         self.generator._makeDirectories(self.root)
         self.generator._generateGeometricGromacsConfig(self.root, 'charmm', 300, timestep=1.5)
@@ -424,6 +570,14 @@ class InputGenerationTests(unittest.TestCase):
                         'ATOM      2  N   LIG A   1       4.000   6.000   8.000  1.00  0.00           N\nEND\n')
         return str(path)
 
+    def test_single_frame_pdb_released(self):
+        path = Path(self.pdb())
+        parser = fileParser(str(path))
+        positions = parser.uObject.atoms.positions.copy()
+        path.unlink()
+        np.testing.assert_allclose(parser.uObject.trajectory[0].positions, positions)
+        np.testing.assert_allclose(parser.uObject.dimensions, [20, 21, 22, 90, 90, 80])
+
     def test_rotation_preserves_periodic_cell(self):
         from MDAnalysis.lib.mdamath import triclinic_vectors
         parser = fileParser(self.pdb())
@@ -457,8 +611,10 @@ class InputGenerationTests(unittest.TestCase):
         logger = logging.getLogger()
         self.addCleanup(setattr, logger, 'handlers', logger.handlers.copy())
         self.addCleanup(logger.setLevel, logger.level)
-        native = BFEEGromacs(self.pdb(), str(top), str(gro), str(top), str(self.root / 'out'),
+        pdb = self.pdb()
+        native = BFEEGromacs(pdb, str(top), str(gro), str(top), str(self.root / 'out'),
                               structureFormat='PDB', ligandOnlyStructureFileFormat='GRO')
+        Path(pdb).unlink()
         np.testing.assert_allclose(native.system.dimensions, [20, 21, 22, 90, 90, 80])
         np.testing.assert_allclose(native.ligandOnlySystem.dimensions, [23, 24, 25, 90, 90, 90])
         legacy = BFEEGromacs(str(gro), str(top), str(gro), str(top), str(self.root / 'legacy'),

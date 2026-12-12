@@ -757,17 +757,17 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
 
         # all widgets
         self.fcRMSDLabel = QLabel("RMSD:")
-        self.fcRMSDLineEdit = QLineEdit("10")
+        self.fcRMSDLineEdit = QLineEdit()
         self.fcThetaLabel = QLabel("Theta:")
-        self.fcThetaLineEdit = QLineEdit("0.1")
+        self.fcThetaLineEdit = QLineEdit()
         self.fcPhiLabel = QLabel("Phi:")
-        self.fcPhiLineEdit = QLineEdit("0.1")
+        self.fcPhiLineEdit = QLineEdit()
         self.fcPsiLabel = QLabel("Psi:")
-        self.fcPsiLineEdit = QLineEdit("0.1")
+        self.fcPsiLineEdit = QLineEdit()
         self.fcthetaLabel = QLabel("theta:")
-        self.fcthetaLineEdit = QLineEdit("0.1")
+        self.fcthetaLineEdit = QLineEdit()
         self.fcphiLabel = QLabel("phi:")
-        self.fcphiLineEdit = QLineEdit("0.1")
+        self.fcphiLineEdit = QLineEdit()
 
         self.forceConstantsLayout.addWidget(self.fcRMSDLabel, 0, 0)
         self.forceConstantsLayout.addWidget(self.fcRMSDLineEdit, 0, 1)
@@ -791,11 +791,13 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
         self.postTemperatureLabel = QLabel("temperature:")
         self.postTemperatureLineEdit = QLineEdit("300")
         self.postRstarLabel = QLabel(" r*:")
-        self.postRstarLineEdit = QLineEdit("30")
+        self.postRstarLineEdit = QLineEdit()
         self.postPMFTypeLabel = QLabel(" PMF type:")
         self.postPMFTypeBox = QComboBox()
         self.postPMFTypeBox.addItem("NAMD")
         self.postPMFTypeBox.addItem("Gromacs")
+        self.postPMFTypeBox.currentTextChanged.connect(self._setGeometricPMFDefaults)
+        self._setGeometricPMFDefaults(self.postPMFTypeBox.currentText())
 
         self.postOtherParamsLayout.addWidget(self.postTemperatureLabel)
         self.postOtherParamsLayout.addWidget(self.postTemperatureLineEdit)
@@ -812,6 +814,18 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
         self.geometricTabLayout.addWidget(self.forceConstants)
         self.geometricTabLayout.addWidget(self.postOtherParams)
         self.geometricTab.setLayout(self.geometricTabLayout)
+
+    def _setGeometricPMFDefaults(self, pmfType):
+        """Reset force constants and r* in the selected PMF's units."""
+        if pmfType.lower() == "gromacs":
+            rmsd, angle, rStar = "4184", "0.4184", "3"
+        else:
+            rmsd, angle, rStar = "10", "0.1", "30"
+        self.fcRMSDLineEdit.setText(rmsd)
+        for field in (self.fcThetaLineEdit, self.fcPhiLineEdit, self.fcPsiLineEdit,
+                      self.fcthetaLineEdit, self.fcphiLineEdit):
+            field.setText(angle)
+        self.postRstarLineEdit.setText(rStar)
 
     def _initAlchemicalTab(self):
         """initialize alchemical tab of post-treatment"""
@@ -1360,7 +1374,16 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
     def _changeStrategySettingStateForOldGromacs(self):
         """enable/disable a lot of options for the old Gromacs tab"""
 
-        if self.preTreatmentMainTabs.currentWidget() == self.NAMDTab:
+        namd_inputs = self.preTreatmentMainTabs.currentWidget() == self.NAMDTab
+        for preset in (
+            self.quickGeometricProteinProteinAction,
+            self.quickGeometricProteinLigandAction,
+            self.quickAlchemicalProteinLigandAction,
+            self.quickLDDMProteinLigandAction,
+        ):
+            preset.setEnabled(namd_inputs)
+
+        if namd_inputs:
             self.selectStrategyAdvancedButton.setEnabled(True)
             self.selectMDEngineCombobox.setEnabled(True)
 
@@ -1616,7 +1639,8 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
             pmfs[0] = pmfs[7] = ""
         try:
             pTreat = postTreatment.postTreatment(
-                float(self.postTemperatureLineEdit.text()), unit, "geometric"
+                float(self.postTemperatureLineEdit.text()), unit, "geometric",
+                on_warning=lambda message: QMessageBox.warning(self, "History PMF", message),
             )
             rmsd_fc = 0.0 if rigid else float(self.fcRMSDLineEdit.text())
             parameters = [
@@ -1652,13 +1676,8 @@ Please use the same or a later version of NAMD or GROMACS if you have any proble
                 )
             else:
                 result = pTreat.geometricBindingFreeEnergy(filePathes=pmfs, parameters=parameters)
-        except postTreatment.RStarTooLargeError:
-            QMessageBox.warning(
-                self,
-                "Error",
-                f"\
-r_star cannot be larger than r_max of step 7!\n",
-            )
+        except postTreatment.RStarError as exc:
+            QMessageBox.warning(self, "Error", str(exc))
             return
         except Exception as e:
             print(e)
@@ -1766,7 +1785,10 @@ Standard Binding Free Energy:\n\
                 float(self.alchemicalfcRLineEdit.text()),
             ]
             temperature = float(self.alchemicalPostTemperatureLineEdit.text())
-            pTreat = postTreatment.postTreatment(temperature, unit, "alchemical")
+            pTreat = postTreatment.postTreatment(
+                temperature, unit, "alchemical",
+                on_warning=lambda message: QMessageBox.warning(self, "History PMF", message),
+            )
         except (ValueError, ZeroDivisionError):
             QMessageBox.warning(
                 self,
@@ -1930,31 +1952,31 @@ Standard Binding Free Energy:\n\
 
             iGenerator = inputGenerator.inputGenerator()
 
-            # third-party softwares and user-provided solvation boxes
-            for item in [
-                self.mainSettings.vmdLineEdit.text(),
-                # self.mainSettings.gromacsLineEdit.text(),
-                # self.mainSettings.tleapLineEdit.text(),
-                self.geometricAdvancedSettings.nonStandardSolventPdbLineEdit.text(),
-                self.geometricAdvancedSettings.nonStandardSolventPsfLineEdit.text(),
-            ]:
-                if (not os.path.exists(item)) and item != "":
-                    QMessageBox.warning(self, "Error", f"file {item} does not exist!")
+            if self.preTreatmentMainTabs.currentIndex() == 0:
+                forceFieldType = self.forceFieldCombobox.currentText().lower()
+                geo = self.geometricAdvancedSettings
+                usesVMD = forceFieldType == "charmm" and (
+                    self.selectStrategyCombobox.currentText() == "Alchemical"
+                    or geo.considerRMSDCVCheckbox.isChecked()
+                    or not geo.nonStandardSolventPsfLineEdit.text()
+                )
+                vmdPath = self.mainSettings.vmdLineEdit.text() if forceFieldType == "charmm" else ""
+                if usesVMD and vmdPath and not os.path.isfile(vmdPath):
+                    QMessageBox.warning(self, "Error", f"file {vmdPath} does not exist!")
                     return
 
-            if self.preTreatmentMainTabs.currentIndex() == 0:
                 # force fields
                 forceFieldFiles = [
                     self.forceFieldFilesBox.item(i).text()
                     for i in range(self.forceFieldFilesBox.count())
-                ]
+                ] if forceFieldType == "charmm" else []
 
                 # NAMD files
                 for item in [
                     self.psfLineEdit.text(),
                     self.coorLineEdit.text(),
                 ] + forceFieldFiles:
-                    if not os.path.exists(item):
+                    if not os.path.isfile(item):
                         QMessageBox.warning(
                             self, "Error", f"file {item} does not exist!"
                         )
@@ -1964,7 +1986,6 @@ Standard Binding Free Energy:\n\
                 try:
                     float(self.temperatureLineEdit.text())
                     if self.selectStrategyCombobox.currentText() == "Geometrical":
-                        geo = self.geometricAdvancedSettings
                         fields = [
                             geo.stratificationRMSDBoundLineEdit,
                             geo.stratificationThetaLineEdit,
@@ -1987,12 +2008,6 @@ Standard Binding Free Energy:\n\
                     )
                     return
 
-                # job type
-                if self.forceFieldCombobox.currentText() == "CHARMM":
-                    forceFieldType = "charmm"
-                elif self.forceFieldCombobox.currentText() == "Amber":
-                    forceFieldType = "amber"
-
                 # make sure there are CHARMM FF files
                 if forceFieldFiles == [] and forceFieldType == "charmm":
                     QMessageBox.warning(
@@ -2014,22 +2029,20 @@ CHARMM force field files must be specified!",
 3. Gromacs patched by the latest (master branch) version of Colvars is needed.",
                         )
 
-                    # for the amber force field, files of large box must be provided
-                    if forceFieldType == "amber":
-                        if (
-                            self.geometricAdvancedSettings.nonStandardSolventPdbLineEdit.text()
-                            == ""
-                            or self.geometricAdvancedSettings.nonStandardSolventPsfLineEdit.text()
-                            == ""
-                        ):
-                            QMessageBox.warning(
-                                self,
-                                "Error",
-                                f'\
-Coordinate and topology files of large box must be \
-provided in "Advanced Settings"when using the Amber \
-force fields!',
-                            )
+                    pullingTop = geo.nonStandardSolventPsfLineEdit.text()
+                    pullingCoor = geo.nonStandardSolventPdbLineEdit.text()
+                    if forceFieldType == "amber" and not (pullingTop and pullingCoor):
+                        QMessageBox.warning(
+                            self, "Error",
+                            'Amber requires both large box files in "Advanced Settings".',
+                        )
+                        return
+                    if bool(pullingTop) != bool(pullingCoor):
+                        QMessageBox.warning(self, "Error", "Provide both large box files or leave both blank.")
+                        return
+                    for item in (pullingTop, pullingCoor):
+                        if item and not os.path.isfile(item):
+                            QMessageBox.warning(self, "Error", f"file {item} does not exist!")
                             return
 
                     if self.geometricAdvancedSettings.useGaWTMCheckbox.isChecked():
@@ -2061,15 +2074,15 @@ experimental! Please always use the latest devel version of NAMD!\n",
                             selectionPro=self.selectProteinLineEdit.text(),
                             selectionLig=self.selectLigandLineEdit.text(),
                             selectionRef=self.geometricAdvancedSettings.userDefinedDirectionLineEdit.text(),
-                            userProvidedPullingTop=self.geometricAdvancedSettings.nonStandardSolventPsfLineEdit.text(),
-                            userProvidedPullingCoor=self.geometricAdvancedSettings.nonStandardSolventPdbLineEdit.text(),
+                            userProvidedPullingTop=pullingTop,
+                            userProvidedPullingCoor=pullingCoor,
                             stratification=stratification,
                             membraneProtein=self.geometricAdvancedSettings.memProCheckbox.isChecked(),
                             neutralizeLigOnly=self.geometricAdvancedSettings.neutralizeLigOnlyCombobox.currentText(),
                             pinDownPro=self.geometricAdvancedSettings.pinDownProCheckbox.isChecked(),
                             useOldCv=self.geometricAdvancedSettings.useOldCvCheckbox.isChecked(),
                             parallelRuns=int(self.geometricAdvancedSettings.parallelRunsLineEdit.text()),
-                            vmdPath=self.mainSettings.vmdLineEdit.text(),
+                            vmdPath=vmdPath,
                             reflectionBoundary=self.geometricAdvancedSettings.reflectingBoundaryCheckbox.isChecked(),
                             MDEngine=self.selectMDEngineCombobox.currentText().lower(),
                             OPLSMixingRule=self.geometricAdvancedSettings.OPLSMixingRuleCheckbox.isChecked(),
@@ -2145,7 +2158,7 @@ Unknown error! The error message is: \n\
                             neutralizeLigOnly=self.alchemicalAdvancedSettings.neutralizeLigOnlyCombobox.currentText(),
                             pinDownPro=self.alchemicalAdvancedSettings.pinDownProCheckbox.isChecked(),
                             useOldCv=self.alchemicalAdvancedSettings.useOldCvCheckbox.isChecked(),
-                            vmdPath=self.mainSettings.vmdLineEdit.text(),
+                            vmdPath=vmdPath,
                             OPLSMixingRule=self.alchemicalAdvancedSettings.OPLSMixingRuleCheckbox.isChecked(),
                             considerRMSDCV=self.alchemicalAdvancedSettings.considerRMSDCVCheckbox.isChecked(),
                             CUDASOAIntegrator=self.alchemicalAdvancedSettings.useCUDASOAIntegrator.isChecked(),
@@ -2383,7 +2396,17 @@ Unknown error!",
             QMessageBox.warning(self, "Error", str(exc))
             return None
 
+    def _historyWarning(self, message):
+        QMessageBox.warning(self, "History PMF", message)
+
     def _getMergedHistPMF(self):
+        try:
+            return self._mergeHistoryFiles()
+        except (ValueError, OSError) as exc:
+            self._historyWarning(str(exc))
+            return None
+
+    def _mergeHistoryFiles(self):
         """Read History PMF files from mergePmfBox and return the merged History PMF.
 
         For GaWTM simulations, the user should add both .hist.czar.pmf files and their
@@ -2403,7 +2426,8 @@ Unknown error!",
 
         if not ploter.isGaWTMHist(pmfFiles):
             # No GaWTM correction files found, read History PMFs directly
-            all_hist_pmfs = [ploter.readHistPMF(item) for item in pmfFiles]
+            all_hist_pmfs = [ploter.readCompleteHistory(item, on_warning=self._historyWarning, keep_slots=True)
+                             for item in pmfFiles]
         else:
             try:
                 result = ploter.pairGaWTMHistFiles(pmfFiles)
@@ -2457,7 +2481,8 @@ Unknown error!",
                 try:
                     all_hist_pmfs.append(
                         ploter.correctGaWTMHist(
-                            pmfFile, correctionFile, is_hist_correction
+                            pmfFile, correctionFile, is_hist_correction, on_warning=self._historyWarning,
+                            keep_slots=True
                         )
                     )
                 except ploter.NoCorrectionFileError as e:
@@ -2466,7 +2491,8 @@ Unknown error!",
 
             # Process other History PMF files (non-GaWTM format)
             for pmfFile in other_files:
-                all_hist_pmfs.append(ploter.readHistPMF(pmfFile))
+                all_hist_pmfs.append(ploter.readCompleteHistory(
+                    pmfFile, on_warning=self._historyWarning, keep_slots=True))
 
         try:
             return ploter.mergeHistPMF(all_hist_pmfs, requireAll=True)
@@ -2562,7 +2588,11 @@ Unknown error!",
                 QMessageBox.warning(self, "Error", f"file {path} does not exist!")
                 return
 
-            rmsds = ploter.parseHistFile(path)
+            try:
+                rmsds = ploter.parseHistFile(path, on_warning=self._historyWarning)
+            except (ValueError, OSError) as exc:
+                self._historyWarning(str(exc))
+                return
             ploter.plotConvergence(rmsds)
 
         return f
@@ -2589,7 +2619,11 @@ Unknown error!",
             if not savePath:
                 return
 
-            rmsds = ploter.parseHistFile(path)
+            try:
+                rmsds = ploter.parseHistFile(path, on_warning=self._historyWarning)
+            except (ValueError, OSError) as exc:
+                self._historyWarning(str(exc))
+                return
             ploter.saveConvergence(rmsds, savePath)
             QMessageBox.information(self, "Save", f"Data saved successfully!")
 
@@ -2841,25 +2875,13 @@ through the geometrical route!",
         self.geometricAdvancedSettings.useCUDASOAIntegrator.setChecked(True)
         self.geometricAdvancedSettings.useGaWTMCheckbox.setChecked(False)
 
-        # Set RMSD CV checkbox based on ligand type for both Advanced Settings
-        if ligandType == "flexible":
-            self.geometricAdvancedSettings.considerRMSDCVCheckbox.setChecked(True)
-            self.alchemicalAdvancedSettings.considerRMSDCVCheckbox.setChecked(True)
-            QMessageBox.information(
-                self,
-                "Settings",
-                f"Changed settings for protein-ligand (flexible) binding free-energy calculations \
-through the geometrical route!",
-            )
-        else:  # rigid
-            self.geometricAdvancedSettings.considerRMSDCVCheckbox.setChecked(False)
-            self.alchemicalAdvancedSettings.considerRMSDCVCheckbox.setChecked(False)
-            QMessageBox.information(
-                self,
-                "Settings",
-                f"Changed settings for protein-ligand (rigid) binding free-energy calculations \
-through the geometrical route!",
-            )
+        self.geometricAdvancedSettings.considerRMSDCVCheckbox.setChecked(ligandType == "flexible")
+        QMessageBox.information(
+            self,
+            "Settings",
+            f"Changed settings for protein-ligand ({ligandType}) binding free-energy calculations "
+            "through the geometrical route!",
+        )
 
     def _quickSetProteinLigandAlchemical(self):
         """quick setting for protein-ligand binding free energy calculations through the alchemical route"""
@@ -2881,25 +2903,13 @@ through the geometrical route!",
         self.alchemicalAdvancedSettings.LDDMCheckbox.setChecked(False)
         self.alchemicalAdvancedSettings.useWTMLambdaABFCheckbox.setChecked(False)
 
-        # Set RMSD CV checkbox based on ligand type for both Advanced Settings
-        if ligandType == "flexible":
-            self.geometricAdvancedSettings.considerRMSDCVCheckbox.setChecked(True)
-            self.alchemicalAdvancedSettings.considerRMSDCVCheckbox.setChecked(True)
-            QMessageBox.information(
-                self,
-                "Settings",
-                f"Changed settings for protein-ligand (flexible) binding free-energy calculations \
-through the alchemical route!",
-            )
-        else:  # rigid
-            self.geometricAdvancedSettings.considerRMSDCVCheckbox.setChecked(False)
-            self.alchemicalAdvancedSettings.considerRMSDCVCheckbox.setChecked(False)
-            QMessageBox.information(
-                self,
-                "Settings",
-                f"Changed settings for protein-ligand (rigid) binding free-energy calculations \
-through the alchemical route!",
-            )
+        self.alchemicalAdvancedSettings.considerRMSDCVCheckbox.setChecked(ligandType == "flexible")
+        QMessageBox.information(
+            self,
+            "Settings",
+            f"Changed settings for protein-ligand ({ligandType}) binding free-energy calculations "
+            "through the alchemical route!",
+        )
 
     def _quickSetProteinLigandLDDM(self):
         """quick setting for protein-ligand binding free energy calculations through the alchemical route"""

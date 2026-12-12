@@ -9,7 +9,19 @@ import MDAnalysis
 import numpy as np
 import parmed
 from MDAnalysis import transformations
+from MDAnalysis.coordinates.PDB import PDBReader
 from MDAnalysis.lib.mdamath import box_volume, triclinic_vectors
+
+
+def loadStructure(*args, **kwargs):
+    """Load a structure without keeping single-frame PDB files locked on Windows."""
+    system = MDAnalysis.Universe(*args, **kwargs)
+    reader = system.trajectory
+    if isinstance(reader, PDBReader) and reader.n_frames == 1:
+        # Keep the frame accessible even after the source file is removed.
+        with reader:
+            system.transfer_to_memory()
+    return system
 
 
 def validBox(dimensions):
@@ -58,15 +70,15 @@ class fileParser:
             coorType = 'inpcrd'
 
         if coorFile == '':
-            self.uObject = MDAnalysis.Universe(topFile)
+            self.uObject = loadStructure(topFile)
         else:
             # MDAnalysis does not well recognize amber file type by postfix
             coorPostfix = os.path.splitext(coorFile)[-1]
             if coorPostfix == '.rst7' or coorPostfix == '.rst' or coorPostfix == '.inpcrd':
                 coorType = 'INPCRD'
-                self.uObject = MDAnalysis.Universe(topFile, coorFile, format=coorType)
+                self.uObject = loadStructure(topFile, coorFile, format=coorType)
             else:
-                self.uObject = MDAnalysis.Universe(topFile, coorFile)
+                self.uObject = loadStructure(topFile, coorFile)
         self.uObject.add_TopologyAttr('tempfactors')
         self.topPath = topFile
 

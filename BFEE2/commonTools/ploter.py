@@ -9,6 +9,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy import interpolate
 
+from BFEE2.commonTools.historyPMF import iterHistoryFrames, readCompleteHistory
+
 
 # an runtime error
 # does not have corresponding correction for a pmf
@@ -216,6 +218,12 @@ def mergePMF(pmfFiles, *, requireAll=False):
     numPmfs = len(pmfFiles)
     if requireAll and (not numPmfs or any(p.ndim != 2 or not len(p) or p.shape[1] < 2 for p in pmfFiles)):
         raise ValueError('Cannot merge empty or invalid PMF windows.')
+    if requireAll:
+        # A single shared endpoint does not establish equal grid spacing.
+        widths = [np.diff(p[:, 0]) for p in pmfFiles if len(p) > 1]
+        if widths and any(np.any(w <= 0) or not np.allclose(w, widths[0][0], rtol=1e-5, atol=1e-8)
+                          for w in widths):
+            raise ValueError('Cannot merge PMF windows: grids have incompatible spacing.')
     assert(numPmfs > 0)
     
     # sort pmfs
@@ -371,42 +379,10 @@ def readHistPMF(histPmfFile):
     Returns:
         list[np.array]: list of PMF frames, each as (N, 2) array
     """
-    frames = []
-    current_frame = []
-    
-    with open(histPmfFile, 'r') as f:
-        for line in f:
-            stripped = line.strip()
-            
-            # Skip empty lines
-            if not stripped:
-                # If we have accumulated data, save the frame
-                if current_frame:
-                    frames.append(np.array(current_frame))
-                    current_frame = []
-                continue
-            
-            # Skip comment/header lines
-            if stripped.startswith('#'):
-                continue
-            
-            # Parse data line
-            parts = stripped.split()
-            if len(parts) >= 2:
-                try:
-                    x = float(parts[0])
-                    y = float(parts[1])
-                    current_frame.append([x, y])
-                except ValueError:
-                    continue
-    
-    # Don't forget the last frame if file doesn't end with empty line
-    if current_frame:
-        frames.append(np.array(current_frame))
-    
-    return frames
+    with open(histPmfFile, 'r', encoding='utf-8') as f:
+        return [frame for frame, _ in iterHistoryFrames(f)]
 
-def correctGaWTMHist(histPmfFile, correctionFile, is_hist_correction=True):
+def correctGaWTMHist(histPmfFile, correctionFile, is_hist_correction=True, *, on_warning=None, keep_slots=False):
     """Apply GaWTM correction to a History PMF file.
     
     Args:
@@ -418,22 +394,26 @@ def correctGaWTMHist(histPmfFile, correctionFile, is_hist_correction=True):
     Returns:
         list[np.array]: list of corrected PMF frames
     """
-    pmf_frames = readHistPMF(histPmfFile)
+    pmf_frames = readCompleteHistory(histPmfFile, on_warning=on_warning, keep_slots=True)
     
     if not os.path.exists(correctionFile):
         raise NoCorrectionFileError(f'{histPmfFile} does not have a corresponding correction!')
     
     if is_hist_correction:
         # History correction file - apply frame by frame
-        correction_frames = readHistPMF(correctionFile)
+        correction_frames = readCompleteHistory(correctionFile, on_warning=on_warning, keep_slots=True)
         
-        # Interpolate correction frames if needed to match PMF frames
         if len(correction_frames) != len(pmf_frames):
-            correction_frames = interpolateHistPMFFrames([correction_frames], len(pmf_frames))[0]
+            pmf_frames, correction_frames = _alignHistorySlots(
+                [pmf_frames, correction_frames], len(pmf_frames))
         
         corrected_frames = []
         for i, pmf in enumerate(pmf_frames):
             correction = correction_frames[i]
+            if pmf is None or correction is None:
+                if keep_slots:
+                    corrected_frames.append(None)
+                continue
             correction_interp = interpolate.interp1d(
                 correction[:, 0], correction[:, 1], fill_value="extrapolate"
             )
@@ -441,21 +421,39 @@ def correctGaWTMHist(histPmfFile, correctionFile, is_hist_correction=True):
             corrected[:, 1] += correction_interp(pmf[:, 0])
             corrected_frames.append(corrected)
         
+        if not any(frame is not None for frame in corrected_frames):
+            raise ValueError('No complete matching PMF and correction frames.')
         return corrected_frames
     else:
         # Single-frame correction file - apply same correction to all frames
-        correction_data = np.loadtxt(correctionFile)
+        corrections = readCompleteHistory(correctionFile, on_warning=on_warning, keep_slots=True)
+        if len(corrections) != 1:
+            raise ValueError(f'Expected one correction frame in {correctionFile}')
+        correction_data = corrections[0]
         correction_interp = interpolate.interp1d(
             correction_data[:, 0], correction_data[:, 1], fill_value="extrapolate"
         )
         
         corrected_frames = []
         for pmf in pmf_frames:
+            if pmf is None:
+                if keep_slots:
+                    corrected_frames.append(None)
+                continue
             corrected = pmf.copy()
             corrected[:, 1] += correction_interp(pmf[:, 0])
             corrected_frames.append(corrected)
         
         return corrected_frames
+
+def _alignHistorySlots(histories, target):
+    # BFEE writes PMF and correction frames at the same interval. A truncated
+    # frame is a missing time slot, not a reason to stretch the other histories.
+    if any(frame is None for history in histories for frame in history):
+        length = max(map(len, histories))
+        return [list(history) + [None] * (length - len(history)) for history in histories]
+    return interpolateHistPMFFrames(histories, target)
+
 
 def interpolateHistPMFFrames(all_hist_pmfs, target_num_frames):
     """Interpolate history PMF frames to a target number of frames.
@@ -499,7 +497,10 @@ def interpolateHistPMFFrames(all_hist_pmfs, target_num_frames):
             lower_frame = hist_pmf[lower_idx]
             upper_frame = hist_pmf[upper_idx]
             
-            if weight == 0 or lower_idx == upper_idx:
+            if lower_frame is None or (weight != 0 and upper_frame is None):
+                # Do not interpolate through a missing time slot.
+                new_frames.append(None)
+            elif weight == 0 or lower_idx == upper_idx:
                 # No interpolation needed
                 new_frames.append(lower_frame.copy())
             else:
@@ -543,8 +544,8 @@ def mergeHistPMF(all_hist_pmfs, *, requireAll=False):
     if max_frames == 0:
         return []
     
-    # Interpolate all to have the same number of frames
-    interpolated = interpolateHistPMFFrames(all_hist_pmfs, max_frames)
+    # Retain real time slots if any window has a truncated frame.
+    interpolated = _alignHistorySlots(all_hist_pmfs, max_frames)
     
     # Merge frame-by-frame
     merged_frames = []
@@ -552,10 +553,12 @@ def mergeHistPMF(all_hist_pmfs, *, requireAll=False):
         # Collect the same frame from all windows
         frames_to_merge = [hist_pmf[frame_idx] for hist_pmf in interpolated if hist_pmf]
         
-        if frames_to_merge:
+        if frames_to_merge and all(frame is not None for frame in frames_to_merge):
             merged = mergePMF(frames_to_merge, requireAll=requireAll)
             merged_frames.append(merged)
     
+    if requireAll and not merged_frames:
+        raise ValueError('No complete matching History PMF frames.')
     return merged_frames
 
 def writeHistPMF(histPmfFile, frames):
@@ -653,31 +656,13 @@ def readFrame(input):
         float: RMSD with respect to zero array
     """
 
-    G = []
-    while True:
-        line = input.readline()
-        
-        # A final frame need not end with a blank line.
-        if not line:
-            return calcRMSD(G) if G else False
-            
-        splitedLine = line.strip().split()
-        if splitedLine == []:
-            if G == []:
-                continue
-            else:
-                break
-        if splitedLine[0].startswith('#'):
-            continue
+    item = next(iterHistoryFrames(input), None)
+    if item is None:
+        return False
+    frame, _ = item
+    return calcRMSD(frame[:, 1])
 
-        G.append(float(splitedLine[1]))
-
-    if G != []:
-        return calcRMSD(G)
-    else:
-        return None
-
-def parseHistFile(histPath):
+def parseHistFile(histPath, *, on_warning=None):
     """parse a hist.czar.pmf file and return frame-RMSD list
 
     Args:
@@ -687,14 +672,7 @@ def parseHistFile(histPath):
         1D np.array: time evolution of RMSD with respect to zero array
     """    
     
-    rmsd = []
-    with open(histPath, 'r') as ifile:
-        while True:
-            rmsdPerFrame = readFrame(ifile)
-            if rmsdPerFrame is False:
-                break
-            rmsd.append(rmsdPerFrame)
-    return rmsd
+    return [calcRMSD(frame[:, 1]) for frame in readCompleteHistory(histPath, on_warning=on_warning)]
 
 def plotConvergence(rmsdList):
     """plot the time evolution of PMF rmsd

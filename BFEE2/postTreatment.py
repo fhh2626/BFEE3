@@ -1,9 +1,11 @@
 # post-treatment of BFEE
 
 import math
+import warnings
 
 import numpy as np
 
+from BFEE2.commonTools.historyPMF import readCompleteHistory
 from BFEE2.third_party import py_bar
 
 # Boltazann constant for NAMD unit convention
@@ -14,11 +16,13 @@ BOLTZMANN_GMX = 0.0019872041 * 4.184
 CSTAR = 1661
 CSTAR_GMX = 1.661
 
-# an runtime error
-# r* > r(pmf)
-class RStarTooLargeError(RuntimeError):
-    def __init__(self, arg):
-        self.args = arg
+
+class RStarError(RuntimeError):
+    """Invalid reference distance for the step 7 separation PMF."""
+
+
+class RStarTooLargeError(RStarError):
+    """The reference distance exceeds the largest sampled distance."""
 
 
 def _numberAfterLabel(tokens, index, tokenLower, label):
@@ -49,7 +53,7 @@ class postTreatment:
     """the post-treatment of BFEE outputs
     """
 
-    def __init__(self, temperature, unit, jobType='geometric'):
+    def __init__(self, temperature, unit, jobType='geometric', *, on_warning=None):
         """do post treatment, internally, all the unit should be converted into
            the NAMD/Colvars unit
 
@@ -57,8 +61,10 @@ class postTreatment:
             temperature (float): temperature of the simulation
             unit (str): unit convention used by MD engine, 'namd' or 'gromacs'
             jobType (str): 'geometric' or 'alchemical'. Actually this arg is not used yet. Default to geometric.
+            on_warning (callable): report skipped PMF frames. Defaults to warnings.warn.
         """
 
+        self._warn = warnings.warn if on_warning is None else on_warning
         if unit == 'namd':
             self.BOLTZMANN = BOLTZMANN
             self.CSTAR = CSTAR
@@ -90,8 +96,8 @@ class postTreatment:
         """read a History PMF file and return the middle and last frames
         
         The hist.pmf file contains multiple PMF snapshots at different times,
-        separated by comment lines starting with '#'. Each snapshot has two columns:
-        x value and free energy.
+        separated by blank lines or comments starting with '#'. Each snapshot
+        has two columns: x value and free energy.
 
         Args:
             filePath (str): the path of the History PMF file
@@ -101,39 +107,7 @@ class postTreatment:
                    pmf_half is frame N//2 (first for two frames), pmf_last is the last frame.
                    If only one frame exists, pmf_half will be None.
         """
-        # Read the file and parse multiple PMF blocks
-        pmf_blocks = []
-        current_block = []
-        
-        with open(filePath, 'r', encoding='utf-8') as f:
-            for line in f:
-                line = line.strip()
-                # Skip empty lines
-                if not line:
-                    continue
-                # Comment lines starting with '#' indicate a new block or metadata
-                if line.startswith('#'):
-                    # Save the previous block if it has data
-                    if current_block:
-                        pmf_blocks.append(np.array(current_block))
-                        current_block = []
-                    continue
-                # Parse data lines
-                try:
-                    parts = line.split()
-                    if len(parts) >= 2:
-                        x_val = float(parts[0])
-                        y_val = float(parts[1])
-                        current_block.append([x_val, y_val])
-                except ValueError:
-                    continue
-        
-        # Don't forget the last block
-        if current_block:
-            pmf_blocks.append(np.array(current_block))
-        
-        if len(pmf_blocks) == 0:
-            raise ValueError(f"No valid PMF data found in {filePath}")
+        pmf_blocks = readCompleteHistory(filePath, on_warning=self._warn)
         
         # Get the last PMF block
         last_block = pmf_blocks[-1]
@@ -162,7 +136,8 @@ class postTreatment:
             float: contribution of the geometric restraint
         """
 
-        width = pmf[0][1] - pmf[0][0]
+        # A common energy offset cancels in the ratio of the two integrals.
+        energies = pmf[1] - np.min(pmf[1])
 
         if rmsd:
             # for RMSD, the restraintCenter is zero
@@ -174,7 +149,7 @@ class postTreatment:
         # integration
         numerator = 0
         denominator = 0
-        for x, y in zip(pmf[0], pmf[1]):
+        for x, y in zip(pmf[0], energies):
             numerator += math.exp(-self.beta * y)
             denominator += math.exp((-self.beta) * (y + 0.5 * forceConstant * ((x - restraintCenter)**2)))
         
@@ -257,8 +232,11 @@ class postTreatment:
             float: contribution of S* and I* in the separation simulation
         """
 
-        if rStar > pmf[0][-1]:
-            raise RStarTooLargeError('r_star cannot be larger than r_max of step 7!')
+        r_min, r_max = pmf[0][0], pmf[0][-1]
+        if not math.isfinite(rStar) or rStar <= 0 or not r_min <= rStar <= r_max:
+            error = RStarTooLargeError if rStar > r_max else RStarError
+            raise error(f'Invalid r* ({rStar}). Enter a finite, positive distance within '
+                        f'the step 7 PMF range [{r_min}, {r_max}].')
 
         polarTheta0 = math.radians(polarTheta)
         polarPhi0 = math.radians(polarPhi)
@@ -459,7 +437,7 @@ class postTreatment:
             errors[9] = math.sqrt(np.sum(errors[:8]**2))
         else:
             # Cannot estimate error without middle frames
-            errors[:] = 99999
+            errors[:] = np.nan
 
         if self.unit == 'namd':
             return contributions, errors
@@ -662,8 +640,8 @@ class postTreatment:
         """ parse a .hist.pmf file, and return the free energy change
 
         The hist.pmf file contains multiple PMF snapshots at different times,
-        separated by comment lines starting with '#'. Each snapshot has two columns:
-        lambda value and free energy.
+        separated by blank lines or comments starting with '#'. Each snapshot
+        has two columns: lambda value and free energy.
 
         The free energy is calculated from the last snapshot (G_end = last_value - first_value).
         The error is estimated using extrapolation from the middle snapshot:
@@ -684,7 +662,7 @@ class postTreatment:
             error = np.std([G_half, 2 * G_end - G_half])
         else:
             # Only one block, cannot estimate error
-            error = 99999
+            error = np.nan
         
         return G_end, error
 
@@ -742,7 +720,7 @@ class postTreatment:
             errors[1] = abs((freeEnergies[2] - freeEnergies[3]) / 1.414)
         else:
             contributions[1] = -freeEnergies[2]
-            errors[1] = 99999
+            errors[1] = np.nan
         
         if jobType == 'pmf':
             contributions[2], errors[2] = self.alchemicalFreeEnergyPMF(filePathes[4])
@@ -756,7 +734,7 @@ class postTreatment:
                 errors[3] = abs((freeEnergies[6] - freeEnergies[7]) / 1.414)
             else:
                 contributions[3] = freeEnergies[6]
-                errors[3] = 99999
+                errors[3] = np.nan
         else:
             contributions[3] = 0
             errors[3] = 0

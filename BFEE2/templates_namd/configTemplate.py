@@ -1020,11 +1020,13 @@ harmonicWalls {{                           \n\
         else:
             distanceCV = False
         
+        forcePrecision = 1
         if unit == 'gromacs' and distanceCV:
             forceConstantScaleFactor = 418.4
             centerScaleFactor = 0.1
         elif unit == 'gromacs' and not distanceCV:
-            forceConstantScaleFactor = 4.164
+            forceConstantScaleFactor = 4.184
+            forcePrecision = 4
             centerScaleFactor = 1
         else:
             forceConstantScaleFactor = 1
@@ -1034,14 +1036,14 @@ harmonicWalls {{                           \n\
         string = f'\
 harmonic {{                          \n\
     colvars         {cv}             \n\
-    forceConstant   {constant * forceConstantScaleFactor:.1f}   \n\
+    forceConstant   {constant * forceConstantScaleFactor:.{forcePrecision}f}   \n\
     centers         {center * centerScaleFactor:.1f}     \n'
         
         if tiWindows != 0:
             string += f'\
     targetNumSteps      500000                       \n\
     targetEquilSteps    100000                       \n\
-    targetForceConstant {targetForceConstant * forceConstantScaleFactor:.1f}        \n\
+    targetForceConstant {targetForceConstant * forceConstantScaleFactor:.{forcePrecision}f}        \n\
     targetForceExponent 4                            \n'
 
             schedule = ''

@@ -4,12 +4,12 @@ import os
 import sys
 import posixpath
 import re
+import shlex
 from pathlib import Path, PureWindowsPath
-from BFEE2.commonTools.fileParser import validBox
+from BFEE2.commonTools.fileParser import loadStructure, validBox
 import string
 import logging
 import shutil
-from MDAnalysis import Universe
 from MDAnalysis.units import convert
 from MDAnalysis import transformations
 from math import isclose
@@ -238,8 +238,9 @@ def generateShellScript(shellTemplate, outputPrefix, logger=None, **kwargs):
     #else:
         #logger.info(f'generateShellScript: Generating {outputPrefix + ".sh"} from template {shellTemplate}...')
     #with open(shellTemplate, 'r', newline='\n') as finput:
-    content = string.Template(shellTemplate)
-    content = content.safe_substitute(**kwargs)
+    # Template values are shell literals. The templates quote runtime variables separately.
+    literals = {key: shlex.quote(str(value)) for key, value in kwargs.items()}
+    content = string.Template(shellTemplate).safe_substitute(literals)
     with open(outputPrefix + '.sh', 'w', newline='\n') as foutput:
         foutput.write(content)
 
@@ -312,10 +313,10 @@ class BFEEGromacs:
 
         # start to load data into MDAnalysis
         self.logger.info(f'Calling MDAnalysis to load structure {self.structureFile} (format {structureFormat}).')
-        self.system = Universe(self.structureFile, format=structureFormat)
+        self.system = loadStructure(self.structureFile, format=structureFormat)
         if ligandOnlyStructureFileFormat is None:
             ligandOnlyStructureFileFormat = structureFormat
-        self.ligandOnlySystem = Universe(self.ligandOnlyStructureFile, format=ligandOnlyStructureFileFormat)
+        self.ligandOnlySystem = loadStructure(self.ligandOnlyStructureFile, format=ligandOnlyStructureFileFormat)
 
         all_atoms = self.system.select_atoms("all")
         all_atoms_ligandOnly = self.ligandOnlySystem.select_atoms("all")

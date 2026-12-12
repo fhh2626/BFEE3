@@ -47,6 +47,8 @@ class FileTests(unittest.TestCase):
             mergePMF([a.copy(), np.array([[0.375, 0.0], [0.475, 1.0]])], requireAll=True)
         with self.assertRaisesRegex(ValueError, 'empty'):
             mergeHistPMF([[a.copy()], []], requireAll=True)
+        with self.assertRaisesRegex(ValueError, 'spacing'):
+            mergeHistPMF([[a.copy()], [np.array([[0.425, 1.0], [0.525, 2.0]])]], requireAll=True)
         aligned = np.array([[0.375, 0.0], [0.425, 1.0], [0.475, 2.0]])
         expected = np.vstack([a, [0.475, 3.0]])
         np.testing.assert_allclose(mergePMF([aligned.copy(), a.copy()], requireAll=True), expected)

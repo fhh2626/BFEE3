@@ -34,12 +34,13 @@ class QtTests(unittest.TestCase):
         parent.mergePmfBox.item.side_effect = lambda i: SimpleNamespace(text=lambda: f'{i}.pmf')
         parent._getMergedPMF = lambda: self.gui.mainUI._getMergedPMF(parent)
         parent._getMergedHistPMF = lambda: self.gui.mainUI._getMergedHistPMF(parent)
+        parent._mergeHistoryFiles = lambda: self.gui.mainUI._mergeHistoryFiles(parent)
         windows = [np.array([[0.325, 0.0], [0.375, 1.0], [0.425, 2.0]]),
                    np.array([[0.400, 0.0], [0.450, 1.0], [0.500, 2.0]])]
         with patch.object(self.gui.QMessageBox, 'warning') as warning, \
                 patch.object(self.gui.QFileDialog, 'getSaveFileName') as save, \
                 patch.object(self.gui.ploter, 'readPMF', side_effect=windows * 2), \
-                patch.object(self.gui.ploter, 'readHistPMF', side_effect=[[w] for w in windows]), \
+                patch.object(self.gui.ploter, 'readCompleteHistory', side_effect=[[w] for w in windows]), \
                 patch.object(self.gui.ploter, 'plotPMF') as plot:
             parent.mergePmfHistoryRadio.isChecked.return_value = False
             self.gui.mainUI._savePMFs(parent)()

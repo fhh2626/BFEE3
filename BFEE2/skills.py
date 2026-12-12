@@ -70,13 +70,12 @@ class AISkillExecutor:
         if ligand_type not in ["flexible", "rigid"]:
             raise ValueError('ligand_type must be "flexible" or "rigid"')
 
-        enabled = ligand_type == "flexible"
-        self.parent.geometricAdvancedSettings.considerRMSDCVCheckbox.setChecked(enabled)
-        settings = self.parent.alchemicalAdvancedSettings
         if alchemical:
+            settings = self.parent.alchemicalAdvancedSettings
             settings.LDDMCheckbox.setChecked(False)
-        if settings.considerRMSDCVCheckbox.isEnabled():
-            settings.considerRMSDCVCheckbox.setChecked(enabled)
+        else:
+            settings = self.parent.geometricAdvancedSettings
+        settings.considerRMSDCVCheckbox.setChecked(ligand_type == "flexible")
 
     def _skill_protein_protein_geometric(self, args: dict):
         self._require_advanced_settings()
@@ -86,8 +85,6 @@ class AISkillExecutor:
         if self.parent.geometricAdvancedSettings.useCUDASOAIntegrator.isEnabled():
             self.parent.geometricAdvancedSettings.useCUDASOAIntegrator.setChecked(False)
         self.parent.geometricAdvancedSettings.considerRMSDCVCheckbox.setChecked(False)
-        if self.parent.alchemicalAdvancedSettings.considerRMSDCVCheckbox.isEnabled():
-            self.parent.alchemicalAdvancedSettings.considerRMSDCVCheckbox.setChecked(False)
         self.parent.geometricAdvancedSettings.useGaWTMCheckbox.setChecked(True)
 
     def _skill_protein_ligand_geometric(self, args: dict):
@@ -132,7 +129,6 @@ class AISkillExecutor:
         self.parent.alchemicalAdvancedSettings.boundLigandLineEdit.setText("200")
         self.parent.alchemicalAdvancedSettings.unboundLigandLineEdit.setText("100")
         self.parent.alchemicalAdvancedSettings.timestepLineEdit.setText("2.0")
-        self.parent.geometricAdvancedSettings.considerRMSDCVCheckbox.setChecked(False)
 
     def _skill_set_common_fields(self, args: dict):
         if "select_protein" in args:
