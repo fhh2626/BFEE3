@@ -1,5 +1,6 @@
 """Validate the two BFEE distribution pairs before either can be published."""
 
+import configparser
 import os
 import re
 import runpy
@@ -44,6 +45,12 @@ def check_dist(project, version):
                     required.add(path.as_posix())
             if missing := required - files:
                 raise ValueError(f'Files missing from wheel: {sorted(missing)}')
+            entry_points = configparser.ConfigParser()
+            entry_points.read_string(archive.read(f'{base}.dist-info/entry_points.txt').decode())
+            commands = dict(entry_points['console_scripts'])
+            expected = dict.fromkeys(('bfee2', 'bfee3', 'bfee2gui', 'bfee3gui'), 'BFEE2.launcher:main')
+            if commands != expected:
+                raise ValueError(f'Expected console scripts {expected}, got {commands}')
             # pip rewrites #!python, but leaves other interpreters untouched.
             for script in scripts:
                 header = archive.read(script).partition(b'\n')[0]

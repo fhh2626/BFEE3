@@ -81,8 +81,8 @@ because recent NumPy versions can break ParmEd compatibility.
 Usage
 -----
 
-Run ``BFEE2Gui.py`` in a terminal or PowerShell. On Microsoft Windows, you may
-need to use the absolute path.
+Run ``bfee3`` or ``bfee2`` in a terminal or PowerShell (version 3.2.3.post1 or
+later). Both launch the same GUI.
 
 Citations
 ---------

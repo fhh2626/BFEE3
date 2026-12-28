@@ -58,7 +58,7 @@ python -m pip install --upgrade bfee3
 ```
 
 ## Usage
-From version 3.2.3, run either `BFEE2Gui.py` or `BFEE3Gui.py` in a terminal or PowerShell. Both launch the same GUI. The Python import name remains `BFEE2`. On Microsoft Windows, you may need to use the absolute path.<br>
+From version 3.2.3.post1, activate the environment and run `bfee3` (or `bfee2`) in a terminal or PowerShell. Both launch the same GUI. The Python import name remains `BFEE2`. The `BFEE2Gui.py` and `BFEE3Gui.py` scripts are still available. On Microsoft Windows, run them with `python` and their absolute path.<br>
 A step-by-step tutorial is provided [here](https://www.nature.com/articles/s41596-021-00676-1).<br>
 A tutorial on the new streamlined geometrical route is provided in the Supporting Information of [this paper](https://pubs.acs.org/doi/full/10.1021/acs.jcim.3c00487).<br>
 
