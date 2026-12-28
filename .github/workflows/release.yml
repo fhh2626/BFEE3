@@ -59,7 +59,7 @@ jobs:
           from BFEE2 import launcher
 
           assert Path(BFEE2.__file__).is_relative_to(sys.prefix), BFEE2.__file__
-          for name in ('BFEE2Gui.py', 'BFEE3Gui.py'):
+          for name in ('BFEE2Gui.py', 'BFEE3Gui.py', 'bfee2', 'bfee3', 'bfee2gui', 'bfee3gui'):
               script = Path(sysconfig.get_path('scripts')) / name
               assert script.is_file() and os.access(script, os.X_OK), script
               with patch.object(launcher, 'main', autospec=True, return_value=0) as main:

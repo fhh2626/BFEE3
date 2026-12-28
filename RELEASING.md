@@ -30,7 +30,8 @@ or **Run workflow** does not publish packages.
 1. Set `__VERSION__` in `BFEE2/version.py` and the version and `bfee2>=...`
    requirement in `alias/bfee3/pyproject.toml` to the same release, e.g. `3.2.3`.
    For dependency or resource changes, update the feedstock tests and recipe
-   before releasing. Both GUI scripts belong to `bfee2`.
+   before releasing. All GUI commands and scripts belong to `bfee2`. Keep
+   `console_scripts` in `setup.cfg` and `entry_points` in the recipe identical.
 2. Run **Actions > Release BFEE > Run workflow** on the candidate branch.
    The dry run builds both sdists and wheels, validates them, tests the installed
    wheels and saves the four files as `bfee-distributions` for 30 days.
