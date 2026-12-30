@@ -1,4 +1,5 @@
 import logging
+import ntpath
 import shutil
 import subprocess
 import sys
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 from BFEE2.commonTools.fileParser import fileParser, validBox, amberToGromacs
-from BFEE2.inputGenerator import inputGenerator, _validateInputs, _writeLigandXYZ
+from BFEE2.inputGenerator import inputGenerator, _runVMD, _validateInputs, _writeLigandXYZ
 from BFEE2.templates_gromacs.BFEEGromacs import (
     BFEEGromacs, _copyIncludes, generateShellScript, scanGromacsTopologyInclude,
 )
@@ -21,6 +22,38 @@ class InputGenerationTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.generator = inputGenerator()
+
+    def test_vmd_launcher_special_paths(self):
+        # Stand-in for vmd.bat (VMD 2.1+) or the Unix vmd script: copy the script
+        # named by the fourth argument.
+        windows = sys.platform == 'win32'
+        launcher = self.root / 'Program Files' / ('vmd.bat' if windows else 'vmd')
+        launcher.parent.mkdir()
+        launcher.write_text('@copy /y "%~4" launched.txt >nul\n' if windows
+                            else '#!/bin/sh\ncp "$4" launched.txt\n')
+        launcher.chmod(0o755)
+        for name in ('plain', 'with space', 'a&b', 'a^b', 'p%TEMP%q'):
+            with self.subTest(directory=name):
+                work = self.root / name
+                work.mkdir()
+                (work / '007.0_solvate.tcl').write_text(name)
+                _runVMD(str(launcher), '007.0_solvate.tcl', str(work))
+                self.assertEqual((work / 'launched.txt').read_text(), name)
+
+    def test_vmd_batch_launcher_rejects_network_directory(self):
+        # The file type is determined before any directory is created.
+        for method in (self.generator.generateNAMDAlchemicalFiles,
+                       self.generator.generateNAMDGeometricFiles):
+            for path, vmd, error in (('//server/share/work', 'vmd.bat', 'network directory'),
+                                     ('//server/share/work', 'vmd.exe', 'reached'),
+                                     ('D:/work', 'vmd.bat', 'reached')):
+                with self.subTest(method=method.__name__, path=path, vmd=vmd), \
+                        self.assertRaisesRegex(Exception, error), \
+                        patch.object(self.generator, '_determineFileType',
+                                     side_effect=RuntimeError('reached')), \
+                        patch('BFEE2.inputGenerator.os.path', ntpath):
+                    method(path, 'complex.psf', 'complex.pdb', 'charmm', [], 300,
+                           'segid A', 'segid B', vmdPath=f'C:/VMD/bin/{vmd}')
 
     @unittest.skipUnless(shutil.which('sh'), 'Requires a POSIX shell')
     def test_gromacs_shell_paths(self):

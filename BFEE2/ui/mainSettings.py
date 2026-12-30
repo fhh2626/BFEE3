@@ -129,7 +129,7 @@ class mainSettings(QWidget):
     def _initSingalsSlots(self):
         """initialize singals and slots"""
         self.vmdButton.clicked.connect(
-            commonSlots.openFileDialog("exe", self.vmdLineEdit)
+            commonSlots.openFileDialog("VMD", self.vmdLineEdit)
         )
         # self.gromacsButton.clicked.connect(commonSlots.openFileDialog('exe', self.gromacsLineEdit))
         # self.tleapButton.clicked.connect(commonSlots.openFileDialog('exe', self.tleapLineEdit))

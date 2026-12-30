@@ -65,6 +65,20 @@ def _rmsdWindow(index, count):
     return index / count * 3.0, (index + 1) / count * 3.0
 
 
+def _checkVMDDirectory(vmdPath, path):
+    # cmd.exe silently replaces a UNC working directory, so vmd.bat cannot find its script.
+    if (vmdPath.lower().endswith(('.bat', '.cmd'))
+            and os.path.splitdrive(os.path.abspath(path))[0].startswith('\\\\')):
+        raise ValueError('vmd.bat cannot run in a network directory. '
+                         'Select a local directory or map the network location to a drive letter.')
+
+
+def _runVMD(vmdPath, script, directory):
+    # VMD 2.1+ on Windows is launched by vmd.bat. cmd.exe expands characters such as
+    # & % ^ in its arguments, so pass only the script name and run in its directory.
+    subprocess.run([vmdPath, '-dispdev', 'text', '-e', script], cwd=directory)
+
+
 def _writeLigandXYZ(parser, directory, membraneProtein, forceFieldType, vmdPath, neutralizeLigOnly):
     # Membrane systems use a separate reference generation path.
     if not membraneProtein and (not vmdPath or forceFieldType == 'amber' or neutralizeLigOnly is None):
@@ -152,6 +166,8 @@ class inputGenerator():
         checkMembraneSupport(forceFieldType, membraneProtein, 'alchemical')
         _validateInputs(forceFieldType, forceFieldFiles, stratification,
                         (True, not useLDDM, True, considerRMSDCV))
+        if forceFieldType == 'charmm':
+            _checkVMDDirectory(vmdPath, path)
 
         # determine the type of input top and coor file
         topType, coorType = self._determineFileType(topFile, coorFile)
@@ -263,6 +279,10 @@ class inputGenerator():
             raise ValueError('Specify a membrane selection for Amber step 8 in Advanced settings')
         if MDEngine == 'gromacs' and (not np.isfinite(timestep) or timestep <= 0):
             raise ValueError('GROMACS timestep must be positive and finite')
+
+        if forceFieldType == 'charmm' and (
+                considerRMSDCV or (userProvidedPullingTop == '' and userProvidedPullingCoor == '')):
+            _checkVMDDirectory(vmdPath, path)
 
         if selectionRef == '':
             selectionRef = selectionPro
@@ -704,15 +724,9 @@ class inputGenerator():
                     # if vmd path is defined
                     # then execute vmd automatically
                     if vmdPath != '':
-                        subprocess.run(
-                            [vmdPath, '-dispdev', 'text', '-e', f'{path}/BFEE/008_RMSDUnbound/008.0.1_removeProtein.tcl'],
-                            cwd=f'{path}/BFEE/008_RMSDUnbound'
-                        )
+                        _runVMD(vmdPath, '008.0.1_removeProtein.tcl', f'{path}/BFEE/008_RMSDUnbound')
                         if neutralizeLigOnly is not None:
-                            subprocess.run(
-                                [vmdPath, '-dispdev', 'text', '-e', f'{path}/BFEE/008_RMSDUnbound/008.0.2_neutrilize.tcl'],
-                                cwd=f'{path}/BFEE/008_RMSDUnbound'
-                            )
+                            _runVMD(vmdPath, '008.0.2_neutrilize.tcl', f'{path}/BFEE/008_RMSDUnbound')
                         
                 elif forceFieldType == 'amber':
                     with open( f'{path}/BFEE/008_RMSDUnbound/008.0.1_removeProtein.cpptraj', 'w') as rScript:
@@ -747,10 +761,7 @@ class inputGenerator():
                     # if vmd path is defined
                     # then execute vmd automatically
                     if vmdPath != '':
-                        subprocess.run(
-                            [vmdPath, '-dispdev', 'text', '-e', f'{path}/BFEE/007_r/007.0_solvate.tcl'],
-                            cwd=f'{path}/BFEE/007_r'
-                        )
+                        _runVMD(vmdPath, '007.0_solvate.tcl', f'{path}/BFEE/007_r')
             else:
                 # copy the user-provided large box
                 if largeBox is not None:
@@ -862,15 +873,9 @@ class inputGenerator():
                 # if vmd path is defined
                 # then execute vmd automatically
                 if vmdPath != '':
-                    subprocess.run(
-                        [vmdPath, '-dispdev', 'text', '-e', f'{path}/BFEE/002.3.1_removeProtein.tcl'],
-                        cwd=f'{path}/BFEE'
-                    )
+                    _runVMD(vmdPath, '002.3.1_removeProtein.tcl', f'{path}/BFEE')
                     if neutralizeLigOnly is not None:
-                        subprocess.run(
-                            [vmdPath, '-dispdev', 'text', '-e', f'{path}/BFEE/002.3.2_neutrilize.tcl'],
-                            cwd=f'{path}/BFEE'
-                        )
+                        _runVMD(vmdPath, '002.3.2_neutrilize.tcl', f'{path}/BFEE')
             elif forceFieldType == 'amber':
                 with open( f'{path}/BFEE/002.3.1_removeProtein.cpptraj', 'w') as rScript:
                     rScript.write(
